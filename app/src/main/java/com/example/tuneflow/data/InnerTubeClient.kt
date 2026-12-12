@@ -1,11 +1,13 @@
 package com.example.tuneflow.data
 
+import com.example.tuneflow.model.TrackItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -17,14 +19,19 @@ class InnerTubeClient(
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    suspend fun searchTracks(query: String, moodHint: String = "Energize"): List<TrackItem> =
+        withContext(Dispatchers.IO) {
+            val rawJson = searchRaw(query) ?: return@withContext emptyList()
+            parseTracksFromJson(rawJson, moodHint)
+        }
+
     suspend fun searchRaw(query: String): String? = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("query", query)
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
-                    put("clientName", "ANDROID")
-                    put("clientVersion", "19.29.37")
-                    put("androidSdkVersion", 34)
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", "1.20250101.01.00")
                     put("hl", "en")
                     put("gl", "BD")
                 })
@@ -33,8 +40,9 @@ class InnerTubeClient(
 
         val request = Request.Builder()
             .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("User-Agent", "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip")
-            .header("X-Goog-Api-Format-Version", "2")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
@@ -43,5 +51,141 @@ class InnerTubeClient(
                 if (resp.isSuccessful) resp.body?.string() else null
             }
         }.getOrNull()
+    }
+
+    private fun parseTracksFromJson(rawJson: String, moodHint: String): List<TrackItem> {
+        val results = mutableListOf<TrackItem>()
+        val seenIds = HashSet<String>()
+
+        runCatching {
+            val root = JSONObject(rawJson)
+            collectCandidates(root, results, seenIds, moodHint)
+        }
+
+        return results.take(25)
+    }
+
+    private fun collectCandidates(
+        node: Any?,
+        out: MutableList<TrackItem>,
+        seenIds: HashSet<String>,
+        moodHint: String
+    ) {
+        if (node == null || out.size >= 25) return
+
+        when (node) {
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectCandidates(node.opt(i), out, seenIds, moodHint)
+                    if (out.size >= 25) break
+                }
+            }
+
+            is JSONObject -> {
+                // YouTube Music responsive renderer / watch endpoint থেকে videoId খোঁজা
+                val watchVideoId = node.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("watchEndpoint")
+                    ?.optString("videoId")
+                    ?.takeIf { it.isNotBlank() }
+
+                val directVideoId = node.optString("videoId").takeIf {
+                    it.isNotBlank() && it.length in 8..16
+                }
+
+                val candidateId = watchVideoId ?: directVideoId
+
+                if (candidateId != null && seenIds.add(candidateId)) {
+                    val texts = mutableListOf<String>()
+                    extractTexts(node, texts)
+
+                    val title = texts.firstOrNull { it.isNotBlank() }
+                    val artist = texts.drop(1).firstOrNull { it.isNotBlank() && it != title }
+                        ?: "YouTube Music"
+
+                    if (!title.isNullOrBlank()) {
+                        val thumb = extractBestThumbnail(node)
+                            ?: "https://i.ytimg.com/vi/$candidateId/hqdefault.jpg"
+
+                        out.add(
+                            TrackItem(
+                                id = candidateId,
+                                title = title,
+                                artist = artist,
+                                thumbnailUrl = thumb,
+                                mood = moodHint
+                            )
+                        )
+                    }
+                }
+
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    collectCandidates(node.opt(key), out, seenIds, moodHint)
+                    if (out.size >= 25) break
+                }
+            }
+        }
+    }
+
+    private fun extractTexts(node: Any?, texts: MutableList<String>) {
+        if (node == null || texts.size >= 6) return
+        when (node) {
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    extractTexts(node.opt(i), texts)
+                    if (texts.size >= 6) break
+                }
+            }
+            is JSONObject -> {
+                val simpleText = node.optString("simpleText")
+                if (simpleText.isNotBlank() && !simpleText.startsWith("http")) {
+                    texts.add(simpleText)
+                }
+                val runs = node.optJSONArray("runs")
+                if (runs != null && runs.length() > 0) {
+                    val combined = buildString {
+                        for (i in 0 until runs.length()) {
+                            append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                    }.trim()
+                    if (combined.isNotBlank() && !combined.startsWith("http")) {
+                        texts.add(combined)
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    extractTexts(node.opt(keys.next()), texts)
+                    if (texts.size >= 6) break
+                }
+            }
+        }
+    }
+
+    private fun extractBestThumbnail(node: Any?): String? {
+        if (node == null) return null
+        when (node) {
+            is JSONArray -> {
+                for (i in node.length() - 1 downTo 0) {
+                    extractBestThumbnail(node.opt(i))?.let { return it }
+                }
+            }
+            is JSONObject -> {
+                val thumbnails = node.optJSONArray("thumbnails")
+                if (thumbnails != null && thumbnails.length() > 0) {
+                    for (i in thumbnails.length() - 1 downTo 0) {
+                        val url = thumbnails.optJSONObject(i)?.optString("url")
+                        if (!url.isNullOrBlank() && url.startsWith("http")) {
+                            return url
+                        }
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    extractBestThumbnail(node.opt(keys.next()))?.let { return it }
+                }
+            }
+        }
+        return null
     }
 }
