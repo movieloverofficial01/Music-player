@@ -14,14 +14,30 @@ class MusicRepository(
     )
 
     suspend fun getTracks(mood: String, searchQuery: String): List<TrackItem> {
-        if (searchQuery.isNotBlank()) {
-            val _raw = innerTubeClient.searchRaw(searchQuery)
+        val trimmed = searchQuery.trim()
+        val moodHint = if (mood == "All") "Energize" else mood
+
+        if (trimmed.isNotEmpty()) {
+            val liveResults = innerTubeClient.searchTracks(trimmed, moodHint)
+            if (liveResults.isNotEmpty()) {
+                return liveResults
+            }
+
             return sampleTracks.filter {
-                it.title.contains(searchQuery, ignoreCase = true) ||
-                    it.artist.contains(searchQuery, ignoreCase = true)
+                it.title.contains(trimmed, ignoreCase = true) ||
+                    it.artist.contains(trimmed, ignoreCase = true)
             }.ifEmpty { sampleTracks }
         }
-        return if (mood == "All") sampleTracks else sampleTracks.filter { it.mood.equals(mood, ignoreCase = true) }
+
+        if (mood != "All") {
+            val moodResults = innerTubeClient.searchTracks("$mood music", mood)
+            if (moodResults.isNotEmpty()) {
+                return moodResults
+            }
+            return sampleTracks.filter { it.mood.equals(mood, ignoreCase = true) }
+        }
+
+        return sampleTracks
     }
 
     suspend fun getStreamUri(videoId: String): String? = streamResolver.resolveAudioStreamUrl(videoId)
