@@ -26,9 +26,9 @@ class InnerTubeClient(
         }
 
     suspend fun searchRaw(query: String): String? = withContext(Dispatchers.IO) {
+        // params বাদ দেওয়া হয়েছে যাতে শুধু Songs-এ সীমাবদ্ধ না থেকে ভিডিও গান ও অন্যান্য মিউজিক রেজাল্টও আসে
         val payload = JSONObject().apply {
             put("query", query)
-            put("params", "EgWKAQIIAWoKEAMQBBAKEAkQDg%3D%3D")
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
                     put("clientName", "WEB_REMIX")
@@ -71,7 +71,7 @@ class InnerTubeClient(
         runCatching {
             val root = JSONObject(rawJson)
             extractMusicItems(root, results, seenIds, moodHint)
-            if (results.isEmpty()) {
+            if (results.size < 10) {
                 collectCandidates(root, results, seenIds, moodHint)
             }
         }
@@ -105,8 +105,7 @@ class InnerTubeClient(
                         val title = texts.firstOrNull { it.isNotBlank() }
                         val artist = texts.drop(1).firstOrNull { it.isNotBlank() && it != title }
                             ?: "YouTube Music"
-                        val thumb = extractBestThumbnail(renderer)
-                            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                        val thumb = resolveSharpThumbnail(renderer, videoId)
 
                         if (!title.isNullOrBlank()) {
                             out.add(
@@ -193,12 +192,10 @@ class InnerTubeClient(
 
                     val title = texts.firstOrNull { it.isNotBlank() }
                     val artist = texts.drop(1).firstOrNull { it.isNotBlank() && it != title }
-                        ?: "YouTube Music"
+                        ?: "YouTube"
 
                     if (!title.isNullOrBlank()) {
-                        val thumb = extractBestThumbnail(node)
-                            ?: "https://i.ytimg.com/vi/$candidateId/hqdefault.jpg"
-
+                        val thumb = resolveSharpThumbnail(node, candidateId)
                         out.add(
                             TrackItem(
                                 id = candidateId,
@@ -254,30 +251,52 @@ class InnerTubeClient(
         }
     }
 
-    private fun extractBestThumbnail(node: Any?): String? {
-        if (node == null) return null
+    private fun resolveSharpThumbnail(node: Any?, videoId: String): String {
+        val candidates = mutableListOf<Pair<Int, String>>()
+        collectThumbnails(node, candidates)
+
+        // সবথেকে বড় রেজোলিউশন (width * height বা width) বেছে নেওয়া
+        val bestFromJson = candidates
+            .filter { it.second.startsWith("http") }
+            .maxByOrNull { it.first }
+            ?.second
+
+        if (!bestFromJson.isNullOrBlank()) {
+            // lh3 / ggpht বা ytimg-এ বড় সাইজ নিশ্চিত করা
+            val upgraded = bestFromJson
+                .replace(Regex("=w\\d+-h\\d+.*$"), "=w600-h600-l90-rj")
+                .replace("default.jpg", "hqdefault.jpg")
+            return upgraded
+        }
+
+        return "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+    }
+
+    private fun collectThumbnails(node: Any?, out: MutableList<Pair<Int, String>>) {
+        if (node == null) return
         when (node) {
             is JSONArray -> {
-                for (i in node.length() - 1 downTo 0) {
-                    extractBestThumbnail(node.opt(i))?.let { return it }
+                for (i in 0 until node.length()) {
+                    collectThumbnails(node.opt(i), out)
                 }
             }
             is JSONObject -> {
-                val thumbnails = node.optJSONArray("thumbnails")
-                if (thumbnails != null && thumbnails.length() > 0) {
-                    for (i in thumbnails.length() - 1 downTo 0) {
-                        val url = thumbnails.optJSONObject(i)?.optString("url")
-                        if (!url.isNullOrBlank() && url.startsWith("http")) {
-                            return url
-                        }
+                val thumbs = node.optJSONArray("thumbnails")
+                if (thumbs != null && thumbs.length() > 0) {
+                    for (i in 0 until thumbs.length()) {
+                        val t = thumbs.optJSONObject(i) ?: continue
+                        val url = t.optString("url").takeIf { it.isNotBlank() } ?: continue
+                        val w = t.optInt("width", 0)
+                        val h = t.optInt("height", 0)
+                        val area = if (w > 0 && h > 0) w * h else w
+                        out.add(area to url)
                     }
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    extractBestThumbnail(node.opt(keys.next()))?.let { return it }
+                    collectThumbnails(node.opt(keys.next()), out)
                 }
             }
         }
-        return null
     }
 }
