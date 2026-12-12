@@ -259,14 +259,15 @@ class InnerTubeClient(
             .maxByOrNull { it.first }
             ?.second
 
-        if (videoId.isNotBlank()) {
-            if (!bestFromJson.isNullOrBlank() && bestFromJson.contains("lh3.googleusercontent.com")) {
-                return bestFromJson
-            }
-            return "https://i.ytimg.com/vi/$videoId/sddefault.jpg"
+        if (!bestFromJson.isNullOrBlank() && bestFromJson.contains("lh3.googleusercontent.com")) {
+            return bestFromJson.replace(Regex("=w\\d+-h\\d+.*$"), "=w1200-h1200-l100-rj")
         }
 
-        return bestFromJson ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        if (videoId.isNotBlank()) {
+            return "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
+        }
+
+        return bestFromJson.orEmpty()
     }
 
     private fun collectThumbnails(node: Any?, out: MutableList<Pair<Int, String>>) {
