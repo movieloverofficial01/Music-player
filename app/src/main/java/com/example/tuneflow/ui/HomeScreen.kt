@@ -17,8 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.ThumbDown
-import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.tuneflow.data.MusicRepository
 import com.example.tuneflow.model.TrackItem
 import com.example.tuneflow.player.MusicPlayerManager
@@ -40,16 +40,52 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private data class FeaturedPlaylist(
+    val title: String,
+    val subtitle: String,
+    val query: String,
+    val coverUrl: String,
+    val accentColor: Color
+)
+
 @Composable
 fun HomeScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { MusicRepository() }
 
-    val moods = listOf("All", "Energize", "Feel good", "Workout", "Relax")
-    var selectedMood by remember { mutableStateOf("All") }
+    val moods = listOf("Relax", "Sleep", "Romance", "Sad", "Energize")
+    val featuredPlaylists = remember {
+        listOf(
+            FeaturedPlaylist(
+                title = "Bollywood Hits",
+                subtitle = "Top Hindi & Romantic Mix",
+                query = "bollywood hits song video",
+                coverUrl = "https://i.ytimg.com/vi/kJQP7kiw5Fk/hqdefault.jpg",
+                accentColor = Color(0xFF4A233A)
+            ),
+            FeaturedPlaylist(
+                title = "New Music & Videos",
+                subtitle = "Fresh Releases & Official Videos",
+                query = "new song video official",
+                coverUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                accentColor = Color(0xFF233A4A)
+            ),
+            FeaturedPlaylist(
+                title = "Chill & Acoustic",
+                subtitle = "Smooth Vibes for Late Night",
+                query = "chill acoustic song",
+                coverUrl = "https://i.ytimg.com/vi/3JZ_D3ELwOQ/hqdefault.jpg",
+                accentColor = Color(0xFF2B3E28)
+            )
+        )
+    }
+
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Search, 2=Library, 3=Upgrade
+    var selectedMood by remember { mutableStateOf("Romance") }
     var searchQuery by remember { mutableStateOf("") }
     var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var savedTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var currentTrack by remember { mutableStateOf<TrackItem?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -59,15 +95,16 @@ fun HomeScreen() {
     var isSongMode by remember { mutableStateOf(true) }
     var isLiked by remember { mutableStateOf(false) }
     var isDisliked by remember { mutableStateOf(false) }
-    var isSaved by remember { mutableStateOf(false) }
 
     var isDraggingSlider by remember { mutableStateOf(false) }
     var dragSliderPosition by remember { mutableFloatStateOf(0f) }
 
+    val isCurrentSaved = currentTrack != null && savedTracks.any { it.id == currentTrack?.id }
+
     LaunchedEffect(Unit) {
         MusicPlayerManager.initialize(context)
         isLoading = true
-        tracks = repository.getTracks("All", "")
+        tracks = repository.getTracks("Romance", "")
         currentTrack = tracks.firstOrNull()
         isLoading = false
     }
@@ -80,14 +117,12 @@ fun HomeScreen() {
     }
 
     LaunchedEffect(searchQuery) {
-        if (searchQuery.isBlank()) {
-            tracks = repository.getTracks(selectedMood, "")
-            return@LaunchedEffect
+        if (selectedTab == 1 && searchQuery.isNotBlank()) {
+            delay(450L)
+            isLoading = true
+            tracks = repository.searchTracksOrDefault(selectedMood, searchQuery)
+            isLoading = false
         }
-        delay(450L)
-        isLoading = true
-        tracks = repository.getTracks(selectedMood, searchQuery)
-        isLoading = false
     }
 
     fun playTrack(track: TrackItem) {
@@ -102,6 +137,15 @@ fun HomeScreen() {
             } else {
                 statusMessage = "এই গানটির স্ট্রিম লিংক পাওয়া যায়নি, পরের গান চেষ্টা করুন।"
             }
+        }
+    }
+
+    fun toggleSaveCurrentTrack() {
+        val track = currentTrack ?: return
+        savedTracks = if (savedTracks.any { it.id == track.id }) {
+            savedTracks.filterNot { it.id == track.id }
+        } else {
+            listOf(track) + savedTracks
         }
     }
 
@@ -154,58 +198,120 @@ fun HomeScreen() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0B0F))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF1A232B),
+                        Color(0xFF0E1116),
+                        Color(0xFF090A0D)
+                    )
+                )
+            )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp)
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = "TuneFlow Music",
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search songs, artists...", color = Color(0xFF8E8E98)) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF8E8E98)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color(0xFF8E8E98))
-                        }
+            // Top Header (YouTube Music Style)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF0033)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    focusedContainerColor = Color(0xFF16161D),
-                    unfocusedContainerColor = Color(0xFF16161D),
-                    focusedBorderColor = Color(0xFFFF3B5C),
-                    unfocusedBorderColor = Color(0xFF262630)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Music",
+                        color = Color.White,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Notifications,
+                        contentDescription = "Notifications",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF262A34)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "TF",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (selectedTab == 1) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    placeholder = { Text("Search songs & music videos...", color = Color(0xFF9AA0AC)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF9AA0AC)) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color(0xFF9AA0AC))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedContainerColor = Color(0xFF171B22),
+                        unfocusedContainerColor = Color(0xFF171B22),
+                        focusedBorderColor = Color.White,
+                        unfocusedBorderColor = Color(0xFF2B313C)
+                    )
                 )
-            )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Mood Chips Row
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(moods) { mood ->
                     val active = mood == selectedMood
                     Surface(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 selectedMood = mood
                                 searchQuery = ""
@@ -215,14 +321,14 @@ fun HomeScreen() {
                                     isLoading = false
                                 }
                             },
-                        color = if (active) Color.White else Color(0xFF1B1B23),
-                        shape = RoundedCornerShape(20.dp)
+                        color = if (active) Color.White else Color(0xFF232832).copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
                             text = mood,
                             color = if (active) Color.Black else Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
                     }
@@ -230,66 +336,222 @@ fun HomeScreen() {
             }
 
             statusMessage?.let { msg ->
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(text = msg, color = Color(0xFFFF8A9B), fontSize = 12.sp)
+                Text(
+                    text = msg,
+                    color = Color(0xFFFF8A9B),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
             if (isLoading) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFFFF3B5C))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = Color.White)
                 }
             } else {
+                val listToShow = if (selectedTab == 2) savedTracks else tracks
+
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp)
+                    contentPadding = PaddingValues(bottom = 145.dp)
                 ) {
-                    items(tracks) { track ->
+                    if (selectedTab == 0) {
+                        // "Song mixes" Header + "Play all" pill button
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Song mixes",
+                                    color = Color.White,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .border(1.dp, Color(0xFF3A414E), CircleShape)
+                                        .clickable {
+                                            tracks.firstOrNull()?.let { playTrack(it) }
+                                        },
+                                    color = Color(0xFF14181F).copy(alpha = 0.7f),
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        text = "Play all",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (selectedTab == 2) {
+                        item {
+                            Text(
+                                text = "Saved songs (${savedTracks.size})",
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
+                    } else if (selectedTab == 3) {
+                        item {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                color = Color(0xFF1A202A),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Text(
+                                        text = "TuneFlow High-Bitrate Stream",
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "80MB Cache + Background MediaSession active",
+                                        color = Color(0xFFA6AEBC),
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Track Rows (4 visible on Home like reference photo)
+                    val displayRows = if (selectedTab == 0) listToShow.take(4) else listToShow
+                    items(displayRows) { track ->
                         val isCurrent = track.id == currentTrack?.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isCurrent) Color(0xFF231920) else Color(0xFF15151C))
                                 .clickable { playTrack(track) }
-                                .padding(10.dp),
+                                .background(if (isCurrent) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(
-                                model = track.thumbnailUrl,
+                            SharpTrackArtwork(
+                                url = track.thumbnailUrl,
                                 contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = track.title,
-                                    color = if (isCurrent) Color(0xFFFF6B84) else Color.White,
+                                    color = Color.White,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp,
+                                    fontSize = 16.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(modifier = Modifier.height(3.dp))
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = track.artist,
-                                    color = Color(0xFF9A9AA6),
-                                    fontSize = 12.sp,
+                                    color = Color(0xFFB0B7C3),
+                                    fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (isCurrent) {
+                            IconButton(onClick = { playTrack(track) }) {
                                 Icon(
-                                    imageVector = if (MusicPlayerManager.isPlaying) Icons.Default.GraphicEq else Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFF3B5C)
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Options",
+                                    tint = Color(0xFFD0D6E0)
                                 )
+                            }
+                        }
+                    }
+
+                    // "Featured playlists for you" Section on Home
+                    if (selectedTab == 0) {
+                        item {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Featured playlists for you",
+                                    color = Color.White,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = Color.White
+                                )
+                            }
+
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(featuredPlaylists) { playlist ->
+                                    Column(
+                                        modifier = Modifier
+                                            .width(172.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(playlist.accentColor)
+                                            .clickable {
+                                                scope.launch {
+                                                    isLoading = true
+                                                    tracks = repository.searchTracksOrDefault(selectedMood, playlist.query)
+                                                    isLoading = false
+                                                }
+                                            }
+                                            .padding(10.dp)
+                                    ) {
+                                        SharpTrackArtwork(
+                                            url = playlist.coverUrl,
+                                            contentDescription = playlist.title,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(148.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = playlist.title,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = playlist.subtitle,
+                                            color = Color(0xFFD6DCE5),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -297,55 +559,51 @@ fun HomeScreen() {
             }
         }
 
-        // Mini-Player
-        currentTrack?.let { track ->
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { isPlayerExpanded = true },
-                color = Color(0xFF1E1E28),
-                shape = RoundedCornerShape(16.dp),
-                tonalElevation = 6.dp
-            ) {
-                Column {
+        // Mini-Player + Bottom Navigation Bar
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color(0xFF13151A))
+                .navigationBarsPadding()
+        ) {
+            currentTrack?.let { track ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1B1E26))
+                        .clickable { isPlayerExpanded = true }
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AsyncImage(
-                            model = track.thumbnailUrl,
+                        SharpTrackArtwork(
+                            url = track.thumbnailUrl,
                             contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(6.dp))
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = track.title,
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = track.artist,
-                                color = Color(0xFFA5A5B2),
+                                color = Color(0xFFA8B0BD),
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        IconButton(onClick = { playPreviousTrack() }) {
-                            Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White)
                         }
                         IconButton(onClick = {
                             if (MusicPlayerManager.durationMs == 0L && !MusicPlayerManager.isPlaying) {
@@ -361,9 +619,6 @@ fun HomeScreen() {
                                 modifier = Modifier.size(28.dp)
                             )
                         }
-                        IconButton(onClick = { playNextTrack() }) {
-                            Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
-                        }
                     }
 
                     val progress = if (MusicPlayerManager.durationMs > 0L) {
@@ -374,15 +629,49 @@ fun HomeScreen() {
                         progress = { progress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.5.dp),
+                            .height(2.dp),
                         color = Color.White,
-                        trackColor = Color(0xFF333340)
+                        trackColor = Color(0xFF323745)
                     )
                 }
             }
+
+            // Bottom Navigation (Home, Search, Library, Upgrade)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomNavItem(
+                    label = "Home",
+                    selected = selectedTab == 0,
+                    icon = if (selectedTab == 0) Icons.Filled.Home else Icons.Outlined.Home,
+                    onClick = { selectedTab = 0 }
+                )
+                BottomNavItem(
+                    label = "Search",
+                    selected = selectedTab == 1,
+                    icon = Icons.Default.Search,
+                    onClick = { selectedTab = 1 }
+                )
+                BottomNavItem(
+                    label = "Library",
+                    selected = selectedTab == 2,
+                    icon = if (selectedTab == 2) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    onClick = { selectedTab = 2 }
+                )
+                BottomNavItem(
+                    label = "Upgrade",
+                    selected = selectedTab == 3,
+                    icon = if (selectedTab == 3) Icons.Filled.RadioButtonChecked else Icons.Outlined.RadioButtonUnchecked,
+                    onClick = { selectedTab = 3 }
+                )
+            }
         }
 
-        // Full-Screen YouTube Music Style Player
+        // Full-Screen Player
         AnimatedVisibility(
             visible = isPlayerExpanded && currentTrack != null,
             enter = slideInVertically(initialOffsetY = { it }),
@@ -457,10 +746,7 @@ fun HomeScreen() {
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(if (!isSongMode) Color(0xFF472529) else Color.Transparent)
-                                        .clickable {
-                                            isSongMode = false
-                                            statusMessage = "অডিও মোডে স্ট্রিম হচ্ছে"
-                                        }
+                                        .clickable { isSongMode = false }
                                         .padding(horizontal = 16.dp, vertical = 6.dp)
                                 ) {
                                     Icon(
@@ -483,10 +769,9 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(22.dp))
 
-                        AsyncImage(
-                            model = track.thumbnailUrl,
+                        SharpTrackArtwork(
+                            url = track.thumbnailUrl,
                             contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f)
@@ -529,14 +814,14 @@ fun HomeScreen() {
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(Color(0xFF2C1719))
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
@@ -557,17 +842,19 @@ fun HomeScreen() {
                                         text = if (isLiked) "Liked" else "Like",
                                         color = Color.White,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Box(
                                     modifier = Modifier
                                         .width(1.dp)
                                         .height(16.dp)
                                         .background(Color(0xFF4D3134))
                                 )
-                                Spacer(modifier = Modifier.width(12.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Icon(
                                     imageVector = if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
                                     contentDescription = "Dislike",
@@ -586,7 +873,7 @@ fun HomeScreen() {
                                     .clip(CircleShape)
                                     .background(Color(0xFF2C1719))
                                     .clickable { showQueueSheet = true }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -600,7 +887,9 @@ fun HomeScreen() {
                                     text = "Up Next",
                                     color = Color.White,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
 
@@ -608,22 +897,24 @@ fun HomeScreen() {
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(Color(0xFF2C1719))
-                                    .clickable { isSaved = !isSaved }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    .clickable { toggleSaveCurrentTrack() }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (isSaved) Icons.Default.PlaylistAddCheck else Icons.Default.PlaylistAdd,
+                                    imageVector = if (isCurrentSaved) Icons.Default.PlaylistAddCheck else Icons.Default.PlaylistAdd,
                                     contentDescription = "Save",
-                                    tint = if (isSaved) Color(0xFFFF6B84) else Color.White,
+                                    tint = if (isCurrentSaved) Color(0xFFFF6B84) else Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isSaved) "Saved" else "Save",
+                                    text = if (isCurrentSaved) "Saved" else "Save",
                                     color = Color.White,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -819,10 +1110,9 @@ fun HomeScreen() {
                                                     .padding(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                AsyncImage(
-                                                    model = item.thumbnailUrl,
+                                                SharpTrackArtwork(
+                                                    url = item.thumbnailUrl,
                                                     contentDescription = item.title,
-                                                    contentScale = ContentScale.Crop,
                                                     modifier = Modifier
                                                         .size(44.dp)
                                                         .clip(RoundedCornerShape(8.dp))
@@ -856,6 +1146,63 @@ fun HomeScreen() {
             }
         }
     }
+}
+
+@Composable
+private fun SharpTrackArtwork(
+    url: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val request = remember(url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .crossfade(false)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun BottomNavItem(
+    label: String,
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (selected) Color.White else Color(0xFF9EA5B2),
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = if (selected) Color.White else Color(0xFF9EA5B2),
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+private suspend fun MusicRepository.searchTracksOrDefault(mood: String, query: String): List<TrackItem> {
+    return getTracks(mood, query)
 }
 
 private fun formatDuration(ms: Long): String {
