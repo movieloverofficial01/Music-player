@@ -2,118 +2,94 @@ package com.example.tuneflow.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class StreamResolver(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 ) {
     private val urlCache = ConcurrentHashMap<String, String>()
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    init {
+        if (NewPipe.getDownloader() == null) {
+            NewPipe.init(OkHttpNewPipeDownloader(httpClient))
+        }
+    }
 
     suspend fun resolveAudioStreamUrl(videoId: String): String? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
         urlCache[videoId]?.let { return@withContext it }
 
-        val clientConfigs = listOf(
-            ClientProfile(
-                clientName = "ANDROID",
-                clientVersion = "19.29.37",
-                userAgent = "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
-                extraClientFields = mapOf("androidSdkVersion" to 34)
-            ),
-            ClientProfile(
-                clientName = "IOS",
-                clientVersion = "19.29.1",
-                userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)",
-                extraClientFields = mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2")
-            )
-        )
+        runCatching {
+            val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+            val extractor = ServiceList.YouTube.getStreamExtractor(watchUrl)
+            extractor.fetchPage()
 
-        for (profile in clientConfigs) {
-            val foundUrl = queryPlayerForAudioUrl(videoId, profile)
-            if (!foundUrl.isNullOrBlank()) {
-                urlCache[videoId] = foundUrl
-                return@withContext foundUrl
+            val bestAudioUrl = extractor.audioStreams
+                ?.maxByOrNull { it.averageBitrate }
+                ?.content
+                ?.takeIf { it.isNotBlank() }
+
+            if (!bestAudioUrl.isNullOrBlank()) {
+                urlCache[videoId] = bestAudioUrl
             }
-        }
-
-        null
-    }
-
-    private fun queryPlayerForAudioUrl(videoId: String, profile: ClientProfile): String? {
-        val payload = JSONObject().apply {
-            put("videoId", videoId)
-            put("contentCheckOk", true)
-            put("racyCheckOk", true)
-            put("context", JSONObject().apply {
-                put("client", JSONObject().apply {
-                    put("clientName", profile.clientName)
-                    put("clientVersion", profile.clientVersion)
-                    put("hl", "en")
-                    put("gl", "BD")
-                    profile.extraClientFields.forEach { (k, v) -> put(k, v) }
-                })
-            })
-        }
-
-        val request = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .header("User-Agent", profile.userAgent)
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        return runCatching {
-            httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
-                extractBestAudioUrl(JSONObject(body))
-            }
+            bestAudioUrl
         }.getOrNull()
     }
 
-    private fun extractBestAudioUrl(root: JSONObject): String? {
-        val streamingData = root.optJSONObject("streamingData") ?: return null
-        val candidates = mutableListOf<Pair<Int, String>>()
+    private class OkHttpNewPipeDownloader(
+        private val client: OkHttpClient
+    ) : Downloader() {
+        @Throws(IOException::class, ReCaptchaException::class)
+        override fun execute(request: Request): Response {
+            val method = request.httpMethod()
+            val url = request.url()
+            val dataToSend = request.dataToSend()
 
-        val arrays = listOfNotNull(
-            streamingData.optJSONArray("adaptiveFormats"),
-            streamingData.optJSONArray("formats")
-        )
+            val body = if (dataToSend != null) {
+                dataToSend.toRequestBody(null, 0, dataToSend.size)
+            } else if (method.equals("POST", ignoreCase = true) || method.equals("PUT", ignoreCase = true)) {
+                ByteArray(0).toRequestBody(null, 0, 0)
+            } else {
+                null
+            }
 
-        for (arr in arrays) {
-            collectAudioFormats(arr, candidates)
-        }
+            val reqBuilder = okhttp3.Request.Builder()
+                .url(url)
+                .method(method, body)
 
-        return candidates.maxByOrNull { it.first }?.second
-    }
+            request.headers().forEach { (name, values) ->
+                reqBuilder.removeHeader(name)
+                values.forEach { value ->
+                    reqBuilder.addHeader(name, value)
+                }
+            }
 
-    private fun collectAudioFormats(array: JSONArray, out: MutableList<Pair<Int, String>>) {
-        for (i in 0 until array.length()) {
-            val item = array.optJSONObject(i) ?: continue
-            val url = item.optString("url").takeIf { it.isNotBlank() } ?: continue
-            val mimeType = item.optString("mimeType")
-            if (mimeType.startsWith("audio/", ignoreCase = true)) {
-                val bitrate = item.optInt("bitrate", item.optInt("averageBitrate", 0))
-                out.add(bitrate to url)
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 429) {
+                    throw ReCaptchaException("reCaptcha Challenge requested", url)
+                }
+                val responseBody = resp.body?.string()
+                return Response(
+                    resp.code,
+                    resp.message,
+                    resp.headers.toMultimap(),
+                    responseBody,
+                    resp.request.url.toString()
+                )
             }
         }
     }
-
-    private data class ClientProfile(
-        val clientName: String,
-        val clientVersion: String,
-        val userAgent: String,
-        val extraClientFields: Map<String, Any>
-    )
 }
