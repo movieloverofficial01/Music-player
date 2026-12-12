@@ -1249,10 +1249,21 @@ private fun SharpTrackArtwork(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val fallbackUrl = remember(videoId) {
-        if (!videoId.isNullOrBlank()) "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" else url
+    val fallbackChain = remember(url, videoId) {
+        buildList {
+            if (!videoId.isNullOrBlank()) {
+                add("https://i.ytimg.com/vi/$videoId/sddefault.jpg")
+                add("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
+            }
+            if (url.isNotBlank()) add(url)
+            if (!videoId.isNullOrBlank()) {
+                add("https://i.ytimg.com/vi/$videoId/mqdefault.jpg")
+            }
+        }.distinct()
     }
-    var activeUrl by remember(url, videoId) { mutableStateOf(url.ifBlank { fallbackUrl }) }
+
+    var chainIndex by remember(fallbackChain) { mutableIntStateOf(0) }
+    val activeUrl = fallbackChain.getOrNull(chainIndex).orEmpty()
 
     val request = remember(activeUrl) {
         ImageRequest.Builder(context)
@@ -1271,17 +1282,19 @@ private fun SharpTrackArtwork(
             tint = Color(0xFF6B7382),
             modifier = Modifier.size(22.dp)
         )
-        AsyncImage(
-            model = request,
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            onError = {
-                if (activeUrl != fallbackUrl && fallbackUrl.isNotBlank()) {
-                    activeUrl = fallbackUrl
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        if (activeUrl.isNotBlank()) {
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                onError = {
+                    if (chainIndex < fallbackChain.lastIndex) {
+                        chainIndex += 1
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
