@@ -36,6 +36,7 @@ import coil.request.ImageRequest
 import com.example.tuneflow.data.MusicRepository
 import com.example.tuneflow.model.TrackItem
 import com.example.tuneflow.player.MusicPlayerManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -81,14 +82,16 @@ fun HomeScreen() {
         )
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Search, 2=Library, 3=Upgrade
+    var selectedTab by remember { mutableIntStateOf(0) }
     var selectedMood by remember { mutableStateOf("Romance") }
     var searchQuery by remember { mutableStateOf("") }
     var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var savedTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var currentTrack by remember { mutableStateOf<TrackItem?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var isResolvingAudio by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var playJob by remember { mutableStateOf<Job?>(null) }
 
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
@@ -100,6 +103,7 @@ fun HomeScreen() {
     var dragSliderPosition by remember { mutableFloatStateOf(0f) }
 
     val isCurrentSaved = currentTrack != null && savedTracks.any { it.id == currentTrack?.id }
+    val showAudioLoading = isResolvingAudio || MusicPlayerManager.isBuffering
 
     LaunchedEffect(Unit) {
         MusicPlayerManager.initialize(context)
@@ -112,13 +116,13 @@ fun HomeScreen() {
     LaunchedEffect(MusicPlayerManager.isPlaying, currentTrack) {
         while (true) {
             MusicPlayerManager.syncProgress()
-            delay(400L)
+            delay(350L)
         }
     }
 
     LaunchedEffect(searchQuery) {
         if (selectedTab == 1 && searchQuery.isNotBlank()) {
-            delay(450L)
+            delay(350L)
             isLoading = true
             tracks = repository.searchTracksOrDefault(selectedMood, searchQuery)
             isLoading = false
@@ -126,17 +130,21 @@ fun HomeScreen() {
     }
 
     fun playTrack(track: TrackItem) {
+        playJob?.cancel()
         currentTrack = track
         isLiked = false
         isDisliked = false
         statusMessage = null
-        scope.launch {
+        isResolvingAudio = true
+
+        playJob = scope.launch {
             val streamUrl = repository.getStreamUri(track.id)
             if (!streamUrl.isNullOrBlank()) {
                 MusicPlayerManager.playUrl(context, streamUrl)
             } else {
                 statusMessage = "এই গানটির স্ট্রিম লিংক পাওয়া যায়নি, পরের গান চেষ্টা করুন।"
             }
+            isResolvingAudio = false
         }
     }
 
@@ -213,18 +221,18 @@ fun HomeScreen() {
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top Header (YouTube Music Style)
+            // Top Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFFF0033)),
                         contentAlignment = Alignment.Center
@@ -233,15 +241,17 @@ fun HomeScreen() {
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Music",
                         color = Color.White,
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -253,7 +263,7 @@ fun HomeScreen() {
                         imageVector = Icons.Outlined.Notifications,
                         contentDescription = "Notifications",
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                     Box(
                         modifier = Modifier
@@ -272,24 +282,51 @@ fun HomeScreen() {
                 }
             }
 
+            // Compact Search Box
             if (selectedTab == 1) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    placeholder = { Text("Search songs & music videos...", color = Color(0xFF9AA0AC)) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF9AA0AC)) },
+                        .padding(horizontal = 16.dp)
+                        .height(50.dp),
+                    placeholder = {
+                        Text(
+                            text = "Search songs...",
+                            color = Color(0xFF9AA0AC),
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = Color(0xFF9AA0AC),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color(0xFF9AA0AC))
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear",
+                                    tint = Color(0xFF9AA0AC),
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
@@ -329,6 +366,8 @@ fun HomeScreen() {
                             color = if (active) Color.Black else Color.White,
                             fontWeight = FontWeight.Medium,
                             fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
                     }
@@ -344,7 +383,7 @@ fun HomeScreen() {
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             if (isLoading) {
                 Box(
@@ -353,7 +392,11 @@ fun HomeScreen() {
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = Color.White)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Loading songs...", color = Color(0xFFB0B7C3), fontSize = 13.sp)
+                    }
                 }
             } else {
                 val listToShow = if (selectedTab == 2) savedTracks else tracks
@@ -363,7 +406,6 @@ fun HomeScreen() {
                     contentPadding = PaddingValues(bottom = 145.dp)
                 ) {
                     if (selectedTab == 0) {
-                        // "Song mixes" Header + "Play all" pill button
                         item {
                             Row(
                                 modifier = Modifier
@@ -393,6 +435,8 @@ fun HomeScreen() {
                                         color = Color.White,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                     )
                                 }
@@ -435,7 +479,6 @@ fun HomeScreen() {
                         }
                     }
 
-                    // Track Rows (4 visible on Home like reference photo)
                     val displayRows = if (selectedTab == 0) listToShow.take(4) else listToShow
                     items(displayRows) { track ->
                         val isCurrent = track.id == currentTrack?.id
@@ -449,6 +492,7 @@ fun HomeScreen() {
                         ) {
                             SharpTrackArtwork(
                                 url = track.thumbnailUrl,
+                                videoId = track.id,
                                 contentDescription = track.title,
                                 modifier = Modifier
                                     .size(56.dp)
@@ -473,17 +517,24 @@ fun HomeScreen() {
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { playTrack(track) }) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Options",
-                                    tint = Color(0xFFD0D6E0)
+                            if (isCurrent && showAudioLoading) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp)
                                 )
+                            } else {
+                                IconButton(onClick = { playTrack(track) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "Options",
+                                        tint = Color(0xFFD0D6E0)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // "Featured playlists for you" Section on Home
                     if (selectedTab == 0) {
                         item {
                             Spacer(modifier = Modifier.height(14.dp))
@@ -528,6 +579,7 @@ fun HomeScreen() {
                                     ) {
                                         SharpTrackArtwork(
                                             url = playlist.coverUrl,
+                                            videoId = null,
                                             contentDescription = playlist.title,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -582,6 +634,7 @@ fun HomeScreen() {
                     ) {
                         SharpTrackArtwork(
                             url = track.thumbnailUrl,
+                            videoId = track.id,
                             contentDescription = track.title,
                             modifier = Modifier
                                 .size(42.dp)
@@ -598,45 +651,64 @@ fun HomeScreen() {
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = track.artist,
-                                color = Color(0xFFA8B0BD),
+                                text = if (showAudioLoading) "Loading audio..." else track.artist,
+                                color = if (showAudioLoading) Color(0xFFFF8A9B) else Color(0xFFA8B0BD),
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = {
-                            if (MusicPlayerManager.durationMs == 0L && !MusicPlayerManager.isPlaying) {
-                                playTrack(track)
-                            } else {
-                                MusicPlayerManager.togglePlayPause()
-                            }
-                        }) {
-                            Icon(
-                                imageVector = if (MusicPlayerManager.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = "Play/Pause",
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
+                        if (showAudioLoading) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .size(22.dp)
                             )
+                        } else {
+                            IconButton(onClick = {
+                                if (MusicPlayerManager.durationMs == 0L && !MusicPlayerManager.isPlaying) {
+                                    playTrack(track)
+                                } else {
+                                    MusicPlayerManager.togglePlayPause()
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = if (MusicPlayerManager.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
                     }
 
-                    val progress = if (MusicPlayerManager.durationMs > 0L) {
-                        (MusicPlayerManager.currentPositionMs.toFloat() / MusicPlayerManager.durationMs.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
+                    if (showAudioLoading) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp),
+                            color = Color(0xFFFF3B5C),
+                            trackColor = Color(0xFF323745)
+                        )
+                    } else {
+                        val progress = if (MusicPlayerManager.durationMs > 0L) {
+                            (MusicPlayerManager.currentPositionMs.toFloat() / MusicPlayerManager.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
 
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                        color = Color.White,
-                        trackColor = Color(0xFF323745)
-                    )
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp),
+                            color = Color.White,
+                            trackColor = Color(0xFF323745)
+                        )
+                    }
                 }
             }
 
-            // Bottom Navigation (Home, Search, Library, Upgrade)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -769,15 +841,34 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(22.dp))
 
-                        SharpTrackArtwork(
-                            url = track.thumbnailUrl,
-                            contentDescription = track.title,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFF241416))
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            SharpTrackArtwork(
+                                url = track.thumbnailUrl,
+                                videoId = track.id,
+                                contentDescription = track.title,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFF241416))
+                            )
+                            if (showAudioLoading) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color.Black.copy(alpha = 0.45f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 3.5.dp,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                }
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(24.dp))
 
@@ -802,7 +893,7 @@ fun HomeScreen() {
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = track.artist,
+                                text = if (showAudioLoading) "Loading stream..." else track.artist,
                                 color = Color(0xFFCBB2B5),
                                 fontSize = 15.sp,
                                 maxLines = 1,
@@ -987,6 +1078,7 @@ fun HomeScreen() {
                                     .clip(CircleShape)
                                     .background(Color.White)
                                     .clickable {
+                                        if (showAudioLoading) return@clickable
                                         if (MusicPlayerManager.durationMs == 0L && !MusicPlayerManager.isPlaying) {
                                             playTrack(track)
                                         } else {
@@ -995,7 +1087,7 @@ fun HomeScreen() {
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (MusicPlayerManager.isBuffering) {
+                                if (showAudioLoading) {
                                     CircularProgressIndicator(
                                         color = Color(0xFF1B0B0D),
                                         strokeWidth = 3.dp,
@@ -1112,6 +1204,7 @@ fun HomeScreen() {
                                             ) {
                                                 SharpTrackArtwork(
                                                     url = item.thumbnailUrl,
+                                                    videoId = item.id,
                                                     contentDescription = item.title,
                                                     modifier = Modifier
                                                         .size(44.dp)
@@ -1151,22 +1244,45 @@ fun HomeScreen() {
 @Composable
 private fun SharpTrackArtwork(
     url: String,
+    videoId: String?,
     contentDescription: String,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val request = remember(url) {
+    val fallbackUrl = remember(videoId) {
+        if (!videoId.isNullOrBlank()) "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" else url
+    }
+    var activeUrl by remember(url, videoId) { mutableStateOf(url.ifBlank { fallbackUrl }) }
+
+    val request = remember(activeUrl) {
         ImageRequest.Builder(context)
-            .data(url)
+            .data(activeUrl)
             .crossfade(false)
             .build()
     }
-    AsyncImage(
-        model = request,
-        contentDescription = contentDescription,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-    )
+
+    Box(
+        modifier = modifier.background(Color(0xFF202530)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.MusicNote,
+            contentDescription = null,
+            tint = Color(0xFF6B7382),
+            modifier = Modifier.size(22.dp)
+        )
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            onError = {
+                if (activeUrl != fallbackUrl && fallbackUrl.isNotBlank()) {
+                    activeUrl = fallbackUrl
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 }
 
 @Composable
