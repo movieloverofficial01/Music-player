@@ -259,11 +259,14 @@ class InnerTubeClient(
             .maxByOrNull { it.first }
             ?.second
 
-        if (!bestFromJson.isNullOrBlank()) {
-            return bestFromJson
+        if (videoId.isNotBlank()) {
+            if (!bestFromJson.isNullOrBlank() && bestFromJson.contains("lh3.googleusercontent.com")) {
+                return bestFromJson
+            }
+            return "https://i.ytimg.com/vi/$videoId/sddefault.jpg"
         }
 
-        return "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        return bestFromJson ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
     }
 
     private fun collectThumbnails(node: Any?, out: MutableList<Pair<Int, String>>) {
