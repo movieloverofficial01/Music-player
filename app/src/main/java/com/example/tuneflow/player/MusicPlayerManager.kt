@@ -1,87 +1,123 @@
 package com.example.tuneflow.player
 
+import android.content.ComponentName
 import android.content.Context
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.MediaItem
-import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import java.io.File
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 
 object MusicPlayerManager {
-    @Volatile
-    private var player: ExoPlayer? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
 
-    @Volatile
-    private var simpleCache: SimpleCache? = null
+    var isPlaying by mutableStateOf(false)
+        private set
 
-    fun getOrCreatePlayer(context: Context): ExoPlayer {
-        return player ?: synchronized(this) {
-            player ?: buildPlayer(context.applicationContext).also { player = it }
-        }
-    }
+    var isBuffering by mutableStateOf(false)
+        private set
 
-    private fun buildPlayer(context: Context): ExoPlayer {
-        val cacheDir = File(context.cacheDir, "media_audio_cache")
-        val cache = simpleCache ?: SimpleCache(
-            cacheDir,
-            LeastRecentlyUsedCacheEvictor(80L * 1024L * 1024L),
-            StandaloneDatabaseProvider(context)
-        ).also { simpleCache = it }
+    var currentPositionMs by mutableLongStateOf(0L)
+        private set
 
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
-            .setAllowCrossProtocolRedirects(true)
+    var durationMs by mutableLongStateOf(0L)
+        private set
 
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(httpDataSourceFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    var shuffleEnabled by mutableStateOf(false)
+        private set
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                2_500,
-                15_000,
-                800,
-                1_500
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+    // 0 = OFF, 1 = REPEAT_ALL, 2 = REPEAT_ONE
+    var repeatModeState by mutableIntStateOf(0)
+        private set
 
-        return ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
-            .setLoadControl(loadControl)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true
-            )
-            .build()
+    var onTrackEnded: (() -> Unit)? = null
+
+    fun initialize(context: Context) {
+        if (controllerFuture != null) return
+        val appContext = context.applicationContext
+        val sessionToken = SessionToken(
+            appContext,
+            ComponentName(appContext, PlaybackService::class.java)
+        )
+        val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching {
+                    val controller = future.get()
+                    mediaController = controller
+                    controller.addListener(object : Player.Listener {
+                        override fun onIsPlayingChanged(playing: Boolean) {
+                            isPlaying = playing
+                        }
+
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            isBuffering = playbackState == Player.STATE_BUFFERING
+                            if (playbackState == Player.STATE_READY) {
+                                durationMs = controller.duration.coerceAtLeast(0L)
+                            } else if (playbackState == Player.STATE_ENDED) {
+                                if (repeatModeState == 2) {
+                                    controller.seekTo(0L)
+                                    controller.play()
+                                } else {
+                                    onTrackEnded?.invoke()
+                                }
+                            }
+                        }
+                    })
+                }
+            },
+            MoreExecutors.directExecutor()
+        )
     }
 
     fun playUrl(context: Context, url: String) {
-        val exo = getOrCreatePlayer(context)
-        exo.setMediaItem(MediaItem.fromUri(url))
-        exo.prepare()
-        exo.playWhenReady = true
+        initialize(context)
+        currentPositionMs = 0L
+        durationMs = 0L
+        val controller = mediaController ?: return
+        controller.setMediaItem(MediaItem.fromUri(url))
+        controller.prepare()
+        controller.play()
     }
 
-    fun togglePlayPause(context: Context) {
-        val exo = getOrCreatePlayer(context)
-        if (exo.isPlaying) exo.pause() else exo.play()
+    fun togglePlayPause() {
+        val controller = mediaController ?: return
+        if (controller.isPlaying) {
+            controller.pause()
+        } else {
+            controller.play()
+        }
     }
 
-    fun release() {
-        player?.release()
-        player = null
+    fun seekTo(positionMs: Long) {
+        val controller = mediaController ?: return
+        val clamped = positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+        currentPositionMs = clamped
+        controller.seekTo(clamped)
+    }
+
+    fun syncProgress() {
+        val controller = mediaController ?: return
+        currentPositionMs = controller.currentPosition.coerceAtLeast(0L)
+        val dur = controller.duration
+        if (dur > 0L) {
+            durationMs = dur
+        }
+    }
+
+    fun toggleShuffle() {
+        shuffleEnabled = !shuffleEnabled
+    }
+
+    fun cycleRepeatMode() {
+        repeatModeState = (repeatModeState + 1) % 3
     }
 }
