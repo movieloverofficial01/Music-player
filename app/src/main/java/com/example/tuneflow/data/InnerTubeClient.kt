@@ -13,8 +13,8 @@ import java.util.concurrent.TimeUnit
 
 class InnerTubeClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -28,12 +28,20 @@ class InnerTubeClient(
     suspend fun searchRaw(query: String): String? = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("query", query)
+            put("params", "EgWKAQIIAWoKEAMQBBAKEAkQDg%3D%3D")
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
                     put("clientName", "WEB_REMIX")
-                    put("clientVersion", "1.20250101.01.00")
+                    put("clientVersion", "1.20251201.01.00")
                     put("hl", "en")
                     put("gl", "BD")
+                    put("platform", "DESKTOP")
+                })
+                put("user", JSONObject().apply {
+                    put("lockedSafetyMode", false)
+                })
+                put("request", JSONObject().apply {
+                    put("useSsl", true)
                 })
             })
         }
@@ -41,8 +49,11 @@ class InnerTubeClient(
         val request = Request.Builder()
             .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20251201.01.00")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
+            .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
@@ -59,10 +70,93 @@ class InnerTubeClient(
 
         runCatching {
             val root = JSONObject(rawJson)
-            collectCandidates(root, results, seenIds, moodHint)
+            extractMusicItems(root, results, seenIds, moodHint)
+            if (results.isEmpty()) {
+                collectCandidates(root, results, seenIds, moodHint)
+            }
         }
 
         return results.take(25)
+    }
+
+    private fun extractMusicItems(
+        node: Any?,
+        out: MutableList<TrackItem>,
+        seenIds: HashSet<String>,
+        moodHint: String
+    ) {
+        if (node == null || out.size >= 25) return
+
+        when (node) {
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    extractMusicItems(node.opt(i), out, seenIds, moodHint)
+                    if (out.size >= 25) break
+                }
+            }
+
+            is JSONObject -> {
+                val renderer = node.optJSONObject("musicResponsiveListItemRenderer")
+                if (renderer != null) {
+                    val videoId = findVideoIdInRenderer(renderer)
+                    if (!videoId.isNullOrBlank() && seenIds.add(videoId)) {
+                        val texts = mutableListOf<String>()
+                        extractTexts(renderer, texts)
+                        val title = texts.firstOrNull { it.isNotBlank() }
+                        val artist = texts.drop(1).firstOrNull { it.isNotBlank() && it != title }
+                            ?: "YouTube Music"
+                        val thumb = extractBestThumbnail(renderer)
+                            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+                        if (!title.isNullOrBlank()) {
+                            out.add(
+                                TrackItem(
+                                    id = videoId,
+                                    title = title,
+                                    artist = artist,
+                                    thumbnailUrl = thumb,
+                                    mood = moodHint
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    extractMusicItems(node.opt(keys.next()), out, seenIds, moodHint)
+                    if (out.size >= 25) break
+                }
+            }
+        }
+    }
+
+    private fun findVideoIdInRenderer(node: Any?): String? {
+        if (node == null) return null
+        when (node) {
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findVideoIdInRenderer(node.opt(i))?.let { return it }
+                }
+            }
+            is JSONObject -> {
+                val watchId = node.optJSONObject("watchEndpoint")
+                    ?.optString("videoId")
+                    ?.takeIf { it.isNotBlank() }
+                if (watchId != null) return watchId
+
+                val playlistItemId = node.optJSONObject("playlistItemData")
+                    ?.optString("videoId")
+                    ?.takeIf { it.isNotBlank() }
+                if (playlistItemId != null) return playlistItemId
+
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    findVideoIdInRenderer(node.opt(keys.next()))?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     private fun collectCandidates(
@@ -82,7 +176,6 @@ class InnerTubeClient(
             }
 
             is JSONObject -> {
-                // YouTube Music responsive renderer / watch endpoint থেকে videoId খোঁজা
                 val watchVideoId = node.optJSONObject("navigationEndpoint")
                     ?.optJSONObject("watchEndpoint")
                     ?.optString("videoId")
@@ -120,8 +213,7 @@ class InnerTubeClient(
 
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    val key = keys.next()
-                    collectCandidates(node.opt(key), out, seenIds, moodHint)
+                    collectCandidates(node.opt(keys.next()), out, seenIds, moodHint)
                     if (out.size >= 25) break
                 }
             }
