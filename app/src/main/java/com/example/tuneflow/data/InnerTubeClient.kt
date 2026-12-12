@@ -26,7 +26,6 @@ class InnerTubeClient(
         }
 
     suspend fun searchRaw(query: String): String? = withContext(Dispatchers.IO) {
-        // params বাদ দেওয়া হয়েছে যাতে শুধু Songs-এ সীমাবদ্ধ না থেকে ভিডিও গান ও অন্যান্য মিউজিক রেজাল্টও আসে
         val payload = JSONObject().apply {
             put("query", query)
             put("context", JSONObject().apply {
@@ -255,18 +254,13 @@ class InnerTubeClient(
         val candidates = mutableListOf<Pair<Int, String>>()
         collectThumbnails(node, candidates)
 
-        // সবথেকে বড় রেজোলিউশন (width * height বা width) বেছে নেওয়া
         val bestFromJson = candidates
             .filter { it.second.startsWith("http") }
             .maxByOrNull { it.first }
             ?.second
 
         if (!bestFromJson.isNullOrBlank()) {
-            // lh3 / ggpht বা ytimg-এ বড় সাইজ নিশ্চিত করা
-            val upgraded = bestFromJson
-                .replace(Regex("=w\\d+-h\\d+.*$"), "=w600-h600-l90-rj")
-                .replace("default.jpg", "hqdefault.jpg")
-            return upgraded
+            return bestFromJson
         }
 
         return "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
