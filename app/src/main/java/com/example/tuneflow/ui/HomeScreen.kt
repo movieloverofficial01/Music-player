@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Size
 import com.example.tuneflow.data.MusicRepository
 import com.example.tuneflow.model.TrackItem
 import com.example.tuneflow.player.MusicPlayerManager
@@ -1251,13 +1252,16 @@ private fun SharpTrackArtwork(
     val context = LocalContext.current
     val fallbackChain = remember(url, videoId) {
         buildList {
+            if (url.isNotBlank() && url.contains("lh3.googleusercontent.com")) {
+                add(url)
+            }
             if (!videoId.isNullOrBlank()) {
+                add("https://i.ytimg.com/vi/$videoId/maxresdefault.jpg")
                 add("https://i.ytimg.com/vi/$videoId/sddefault.jpg")
                 add("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
             }
-            if (url.isNotBlank()) add(url)
-            if (!videoId.isNullOrBlank()) {
-                add("https://i.ytimg.com/vi/$videoId/mqdefault.jpg")
+            if (url.isNotBlank()) {
+                add(url)
             }
         }.distinct()
     }
@@ -1268,31 +1272,33 @@ private fun SharpTrackArtwork(
     val request = remember(activeUrl) {
         ImageRequest.Builder(context)
             .data(activeUrl)
+            .size(Size.ORIGINAL)
             .crossfade(false)
             .build()
     }
 
-    Box(
-        modifier = modifier.background(Color(0xFF202530)),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Default.MusicNote,
-            contentDescription = null,
-            tint = Color(0xFF6B7382),
-            modifier = Modifier.size(22.dp)
+    if (activeUrl.isNotBlank()) {
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            onError = {
+                if (chainIndex < fallbackChain.lastIndex) {
+                    chainIndex += 1
+                }
+            },
+            modifier = modifier.background(Color(0xFF202530))
         )
-        if (activeUrl.isNotBlank()) {
-            AsyncImage(
-                model = request,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                onError = {
-                    if (chainIndex < fallbackChain.lastIndex) {
-                        chainIndex += 1
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
+    } else {
+        Box(
+            modifier = modifier.background(Color(0xFF202530)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = Color(0xFF6B7382),
+                modifier = Modifier.size(22.dp)
             )
         }
     }
