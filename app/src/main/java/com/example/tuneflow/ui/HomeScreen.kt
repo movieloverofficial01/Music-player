@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.tuneflow.data.MusicRepository
-import com.example.tuneflow.data.StreamResolver
 import com.example.tuneflow.model.TrackItem
 import com.example.tuneflow.player.MusicPlayerManager
 import kotlinx.coroutines.delay
@@ -46,7 +45,6 @@ fun HomeScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { MusicRepository() }
-    val streamResolver = remember { StreamResolver() }
 
     val moods = listOf("All", "Energize", "Feel good", "Workout", "Relax")
     var selectedMood by remember { mutableStateOf("All") }
@@ -56,7 +54,6 @@ fun HomeScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    // Full-screen player & queue state
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var isSongMode by remember { mutableStateOf(true) }
@@ -64,19 +61,17 @@ fun HomeScreen() {
     var isDisliked by remember { mutableStateOf(false) }
     var isSaved by remember { mutableStateOf(false) }
 
-    // Slider drag state
     var isDraggingSlider by remember { mutableStateOf(false) }
     var dragSliderPosition by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
         MusicPlayerManager.initialize(context)
         isLoading = true
-        tracks = repository.getMoodTracks("All")
+        tracks = repository.getTracks("All", "")
         currentTrack = tracks.firstOrNull()
         isLoading = false
     }
 
-    // Periodic progress sync while playing
     LaunchedEffect(MusicPlayerManager.isPlaying, currentTrack) {
         while (true) {
             MusicPlayerManager.syncProgress()
@@ -86,12 +81,12 @@ fun HomeScreen() {
 
     LaunchedEffect(searchQuery) {
         if (searchQuery.isBlank()) {
-            tracks = repository.getMoodTracks(selectedMood)
+            tracks = repository.getTracks(selectedMood, "")
             return@LaunchedEffect
         }
         delay(450L)
         isLoading = true
-        tracks = repository.search(searchQuery, if (selectedMood == "All") "Energize" else selectedMood)
+        tracks = repository.getTracks(selectedMood, searchQuery)
         isLoading = false
     }
 
@@ -101,7 +96,7 @@ fun HomeScreen() {
         isDisliked = false
         statusMessage = null
         scope.launch {
-            val streamUrl = streamResolver.resolveAudioStreamUrl(track.id)
+            val streamUrl = repository.getStreamUri(track.id)
             if (!streamUrl.isNullOrBlank()) {
                 MusicPlayerManager.playUrl(context, streamUrl)
             } else {
@@ -216,7 +211,7 @@ fun HomeScreen() {
                                 searchQuery = ""
                                 scope.launch {
                                     isLoading = true
-                                    tracks = repository.getMoodTracks(mood)
+                                    tracks = repository.getTracks(mood, "")
                                     isLoading = false
                                 }
                             },
@@ -302,7 +297,7 @@ fun HomeScreen() {
             }
         }
 
-        // Bottom Mini-Player (Tap anywhere to expand full screen)
+        // Mini-Player
         currentTrack?.let { track ->
             Surface(
                 modifier = Modifier
@@ -422,7 +417,6 @@ fun HomeScreen() {
                     ) {
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // Top Bar: Down arrow, Song/Video toggle pill, More options
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -489,7 +483,6 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(22.dp))
 
-                        // Large Rounded Album Art
                         AsyncImage(
                             model = track.thumbnailUrl,
                             contentDescription = track.title,
@@ -503,7 +496,6 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(24.dp))
 
-                        // Song Title & Artist
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -535,13 +527,11 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(18.dp))
 
-                        // Action Pills Row: Like/Dislike | Lyrics | Save
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Like / Dislike Combined Pill
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -591,7 +581,6 @@ fun HomeScreen() {
                                 )
                             }
 
-                            // Queue / Lyrics Pill
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -615,7 +604,6 @@ fun HomeScreen() {
                                 )
                             }
 
-                            // Save Pill
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -642,7 +630,6 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        // Draggable Seek Bar
                         Slider(
                             value = sliderValue,
                             onValueChange = { newValue ->
@@ -680,7 +667,6 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Transport Controls: Shuffle | Previous | Big White Play/Pause | Next | Repeat
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -760,7 +746,6 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        // Bottom Queue Handle
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -786,7 +771,6 @@ fun HomeScreen() {
                         }
                     }
 
-                    // Up Next / Queue Overlay Sheet
                     if (showQueueSheet) {
                         Box(
                             modifier = Modifier
