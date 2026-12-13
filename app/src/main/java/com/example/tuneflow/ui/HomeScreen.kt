@@ -1,5 +1,10 @@
 package com.example.tuneflow.ui
 
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
@@ -31,6 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
@@ -55,6 +63,7 @@ fun HomeScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { MusicRepository() }
+    val prefs = remember { context.getSharedPreferences("tuneflow_auth", android.content.Context.MODE_PRIVATE) }
 
     val moods = listOf("Relax", "Sleep", "Romance", "Sad", "Energize")
     val featuredPlaylists = remember {
@@ -94,6 +103,15 @@ fun HomeScreen() {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
 
+    // Profile Popup & Gmail Login State
+    var showProfilePopup by remember { mutableStateOf(false) }
+    var showGmailSignInDialog by remember { mutableStateOf(false) }
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var manualTokenInput by remember { mutableStateOf("") }
+    var signedInAccountLabel by remember {
+        mutableStateOf(prefs.getString("account_label", null))
+    }
+
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var isSongMode by remember { mutableStateOf(true) }
@@ -105,6 +123,10 @@ fun HomeScreen() {
 
     val isCurrentSaved = currentTrack != null && savedTracks.any { it.id == currentTrack?.id }
     val showAudioLoading = isResolvingAudio || MusicPlayerManager.isBuffering
+    val badgeText = remember(signedInAccountLabel) {
+        val clean = signedInAccountLabel?.trim().orEmpty()
+        if (clean.isEmpty()) "TF" else clean.take(2).uppercase(Locale.US)
+    }
 
     LaunchedEffect(Unit) {
         MusicPlayerManager.initialize(context)
@@ -128,6 +150,11 @@ fun HomeScreen() {
             tracks = repository.searchTracksOrDefault(selectedMood, searchQuery)
             isLoading = false
         }
+    }
+
+    fun saveAccount(label: String?) {
+        signedInAccountLabel = label
+        prefs.edit().putString("account_label", label).apply()
     }
 
     fun playTrack(track: TrackItem) {
@@ -194,7 +221,9 @@ fun HomeScreen() {
         }
     }
 
-    if (isPlayerExpanded) {
+    if (showProfilePopup) {
+        BackHandler { showProfilePopup = false }
+    } else if (isPlayerExpanded) {
         BackHandler {
             if (showQueueSheet) {
                 showQueueSheet = false
@@ -268,16 +297,19 @@ fun HomeScreen() {
                     )
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF262A34)),
+                            .background(if (signedInAccountLabel != null) Color(0xFFFF0033) else Color(0xFF262A34))
+                            .clickable { showProfilePopup = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "TF",
+                            text = badgeText,
                             color = Color.White,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -742,6 +774,245 @@ fun HomeScreen() {
                     onClick = { selectedTab = 3 }
                 )
             }
+        }
+
+        // TF Profile & Gmail Sign-in Pop-up Sheet
+        AnimatedVisibility(
+            visible = showProfilePopup,
+            enter = slideInVertically(initialOffsetY = { it }),
+            exit = slideOutVertically(targetOffsetY = { it })
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable { showProfilePopup = false }
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                        .clickable(enabled = false) {},
+                    color = Color(0xFFF6ECEC),
+                    shape = RoundedCornerShape(28.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Primary Sign in with Gmail card
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .clickable {
+                                    showProfilePopup = false
+                                    showGmailSignInDialog = true
+                                },
+                            color = Color(0xFFEDD6D6),
+                            shape = RoundedCornerShape(22.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFB3261E)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AccountCircle,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (signedInAccountLabel != null) "Signed in" else "Sign in with Gmail",
+                                        color = Color(0xFF1D1B1B),
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (signedInAccountLabel != null) {
+                                        Text(
+                                            text = signedInAccountLabel.orEmpty(),
+                                            color = Color(0xFF5C4B4B),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Log in with token / Sign out option
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    if (signedInAccountLabel != null) {
+                                        saveAccount(null)
+                                        showProfilePopup = false
+                                    } else {
+                                        showProfilePopup = false
+                                        showTokenDialog = true
+                                    }
+                                },
+                            color = Color(0xFFF2E2E2),
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (signedInAccountLabel != null) Icons.Default.Logout else Icons.Default.Key,
+                                    contentDescription = null,
+                                    tint = Color(0xFF3A2F2F),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Text(
+                                    text = if (signedInAccountLabel != null) "Sign out" else "Log in with token",
+                                    color = Color(0xFF262222),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        PopupMenuRow(
+                            icon = Icons.Default.QueryStats,
+                            label = "Statistics",
+                            onClick = {
+                                showProfilePopup = false
+                                statusMessage = "Saved songs: ${savedTracks.size} • Mood: $selectedMood"
+                            }
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        PopupMenuRow(
+                            icon = Icons.Default.Hub,
+                            label = "Integrations",
+                            onClick = {
+                                showProfilePopup = false
+                                statusMessage = "ExoPlayer + InnerTube stream engine active"
+                            }
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        PopupMenuRow(
+                            icon = Icons.Default.Settings,
+                            label = "Settings",
+                            onClick = {
+                                showProfilePopup = false
+                                selectedTab = 3
+                            }
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "TuneFlow Music",
+                            color = Color(0xFFB3261E),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Gmail Account & Stream Sync",
+                            color = Color(0xFF6A5E5E),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Gmail / Google Sign-in WebView Dialog
+        if (showGmailSignInDialog) {
+            GmailSignInWebDialog(
+                onDismiss = { showGmailSignInDialog = false },
+                onAccountDetected = { accountInfo ->
+                    saveAccount(accountInfo)
+                    showGmailSignInDialog = false
+                    statusMessage = "Gmail connected: $accountInfo"
+                }
+            )
+        }
+
+        // Manual Gmail / Cookie Token Dialog
+        if (showTokenDialog) {
+            AlertDialog(
+                onDismissRequest = { showTokenDialog = false },
+                containerColor = Color(0xFF1C2029),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFD0D6E0),
+                title = { Text("Gmail / Session Token", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column {
+                        Text(
+                            text = "আপনার Gmail ঠিকানা বা সেশন টোকেন লিখুন:",
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = manualTokenInput,
+                            onValueChange = { manualTokenInput = it },
+                            placeholder = { Text("example@gmail.com", color = Color(0xFF7D8594)) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = Color.White,
+                                unfocusedBorderColor = Color(0xFF3A414E)
+                            )
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (manualTokenInput.isNotBlank()) {
+                                saveAccount(manualTokenInput.trim())
+                                manualTokenInput = ""
+                            }
+                            showTokenDialog = false
+                        }
+                    ) {
+                        Text("Save", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showTokenDialog = false }) {
+                        Text("Cancel", color = Color(0xFFB0B7C3))
+                    }
+                }
+            )
         }
 
         // Full-Screen Player
@@ -1238,6 +1509,146 @@ fun HomeScreen() {
                     }
                 }
             }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun GmailSignInWebDialog(
+    onDismiss: () -> Unit,
+    onAccountDetected: (String) -> Unit
+) {
+    var pageTitle by remember { mutableStateOf("Sign in with Google") }
+    var currentUrl by remember { mutableStateOf("https://accounts.google.com/ServiceLogin?service=mail") }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            color = Color(0xFF12151C)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1A1F29))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pageTitle,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = currentUrl,
+                            color = Color(0xFF9AA2B1),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val cookies = CookieManager.getInstance().getCookie("https://accounts.google.com")
+                            val label = if (!cookies.isNullOrBlank()) "Gmail User" else "Google Account"
+                            onAccountDetected(label)
+                        }
+                    ) {
+                        Text("Done", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.userAgentString =
+                                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onReceivedTitle(view: WebView?, title: String?) {
+                                    if (!title.isNullOrBlank()) pageTitle = title
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    if (!url.isNullOrBlank()) {
+                                        currentUrl = url
+                                        if (url.contains("mail.google.com") || url.contains("myaccount.google.com")) {
+                                            view?.evaluateJavascript(
+                                                "(function(){ var m = document.body.innerText.match(/[a-zA-Z0-9._%+-]+@gmail\\.com/); return m ? m[0] : ''; })();"
+                                            ) { emailResult ->
+                                                val cleaned = emailResult?.trim('"').orEmpty()
+                                                if (cleaned.contains("@gmail.com")) {
+                                                    onAccountDetected(cleaned)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            loadUrl("https://accounts.google.com/ServiceLogin?service=mail")
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopupMenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        color = Color(0xFFF2E2E2),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color(0xFF3A2F2F),
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(
+                text = label,
+                color = Color(0xFF262222),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }
