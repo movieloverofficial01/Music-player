@@ -1,6 +1,7 @@
 package com.example.tuneflow.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -58,12 +61,20 @@ private data class FeaturedPlaylist(
     val accentColor: Color
 )
 
+private data class UserPlaylist(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val trackCount: Int,
+    val coverUrl: String
+)
+
 @Composable
 fun HomeScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { MusicRepository() }
-    val prefs = remember { context.getSharedPreferences("tuneflow_auth", android.content.Context.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("tuneflow_auth", Context.MODE_PRIVATE) }
 
     val moods = listOf("Relax", "Sleep", "Romance", "Sad", "Energize")
     val featuredPlaylists = remember {
@@ -97,19 +108,37 @@ fun HomeScreen() {
     var searchQuery by remember { mutableStateOf("") }
     var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var savedTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var accountLibraryTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var isSyncingLibrary by remember { mutableStateOf(false) }
+    var selectedLibraryFilter by remember { mutableStateOf("Tracks") }
+    var isLibraryGridView by remember { mutableStateOf(true) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var customPlaylists by remember {
+        mutableStateOf(
+            listOf(
+                UserPlaylist("pl_1", "Liked Music", "Auto playlist", 0, ""),
+                UserPlaylist("pl_2", "Romance Mix", "Playlist • TuneFlow", 12, "https://i.ytimg.com/vi/kJQP7kiw5Fk/hqdefault.jpg")
+            )
+        )
+    }
+
     var currentTrack by remember { mutableStateOf<TrackItem?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var isResolvingAudio by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
 
-    // Profile Popup & Gmail Login State
+    // Profile Popup & Gmail / Cookie Login State
     var showProfilePopup by remember { mutableStateOf(false) }
     var showGmailSignInDialog by remember { mutableStateOf(false) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var manualTokenInput by remember { mutableStateOf("") }
     var signedInAccountLabel by remember {
         mutableStateOf(prefs.getString("account_label", null))
+    }
+    var savedSessionCookie by remember {
+        mutableStateOf(prefs.getString("session_cookie", "").orEmpty())
     }
 
     var isPlayerExpanded by remember { mutableStateOf(false) }
@@ -121,11 +150,25 @@ fun HomeScreen() {
     var isDraggingSlider by remember { mutableStateOf(false) }
     var dragSliderPosition by remember { mutableFloatStateOf(0f) }
 
-    val isCurrentSaved = currentTrack != null && savedTracks.any { it.id == currentTrack?.id }
+    val isCurrentSaved = currentTrack != null && (
+        savedTracks.any { it.id == currentTrack?.id } ||
+            accountLibraryTracks.any { it.id == currentTrack?.id }
+        )
     val showAudioLoading = isResolvingAudio || MusicPlayerManager.isBuffering
-    val badgeText = remember(signedInAccountLabel) {
-        val clean = signedInAccountLabel?.trim().orEmpty()
-        if (clean.isEmpty()) "TF" else clean.take(2).uppercase(Locale.US)
+    val isSignedIn = !signedInAccountLabel.isNullOrBlank() || savedSessionCookie.isNotBlank()
+
+    suspend fun syncAccountLibrary(cookieToUse: String) {
+        if (cookieToUse.isBlank()) {
+            accountLibraryTracks = emptyList()
+            return
+        }
+        isSyncingLibrary = true
+        val fetched = repository.getAccountLibrary(cookieToUse)
+        accountLibraryTracks = fetched
+        if (fetched.isNotEmpty() && savedTracks.isEmpty()) {
+            savedTracks = fetched
+        }
+        isSyncingLibrary = false
     }
 
     LaunchedEffect(Unit) {
@@ -134,6 +177,9 @@ fun HomeScreen() {
         tracks = repository.getTracks("Romance", "")
         currentTrack = tracks.firstOrNull()
         isLoading = false
+        if (savedSessionCookie.isNotBlank()) {
+            syncAccountLibrary(savedSessionCookie)
+        }
     }
 
     LaunchedEffect(MusicPlayerManager.isPlaying, currentTrack) {
@@ -152,9 +198,53 @@ fun HomeScreen() {
         }
     }
 
-    fun saveAccount(label: String?) {
+    fun saveAccountAndToken(rawInput: String?, explicitCookie: String? = null) {
+        if (rawInput.isNullOrBlank() && explicitCookie.isNullOrBlank()) {
+            signedInAccountLabel = null
+            savedSessionCookie = ""
+            accountLibraryTracks = emptyList()
+            prefs.edit().remove("account_label").remove("session_cookie").apply()
+            return
+        }
+
+        val trimmed = rawInput?.trim().orEmpty()
+        val looksLikeCookie = trimmed.contains("SAPISID=") ||
+            trimmed.contains("__Secure-3PAPISID=") ||
+            trimmed.contains("SID=") ||
+            (trimmed.contains("=") && trimmed.contains(";"))
+
+        val label = when {
+            !trimmed.isBlank() && !looksLikeCookie -> trimmed
+            looksLikeCookie || !explicitCookie.isNullOrBlank() -> "YouTube Music Account"
+            else -> "Google Account"
+        }
+
+        val cookieToStore = when {
+            !explicitCookie.isNullOrBlank() -> explicitCookie
+            looksLikeCookie -> trimmed
+            else -> savedSessionCookie
+        }
+
         signedInAccountLabel = label
-        prefs.edit().putString("account_label", label).apply()
+        savedSessionCookie = cookieToStore
+
+        prefs.edit()
+            .putString("account_label", label)
+            .putString("session_cookie", cookieToStore)
+            .apply()
+
+        if (cookieToStore.isNotBlank()) {
+            scope.launch {
+                syncAccountLibrary(cookieToStore)
+                statusMessage = if (accountLibraryTracks.isNotEmpty()) {
+                    "Synced ${accountLibraryTracks.size} library songs from your account"
+                } else {
+                    "Account connected! Cookie saved for library sync"
+                }
+            }
+        } else {
+            statusMessage = "Connected: $label"
+        }
     }
 
     fun playTrack(track: TrackItem) {
@@ -251,7 +341,7 @@ fun HomeScreen() {
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top Header
+            // Top Header with clean circular Account icon
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -260,56 +350,102 @@ fun HomeScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFFF0033)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp)
+                    if (selectedTab == 2) {
+                        Text(
+                            text = "Library",
+                            color = Color.White,
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF0033)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Music",
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Music",
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Notifications,
-                        contentDescription = "Notifications",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    if (selectedTab == 2) {
+                        IconButton(
+                            onClick = {
+                                if (savedSessionCookie.isNotBlank()) {
+                                    scope.launch { syncAccountLibrary(savedSessionCookie) }
+                                } else {
+                                    showProfilePopup = true
+                                }
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = "Sync Library",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { selectedTab = 1 },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Notifications,
+                            contentDescription = "Notifications",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
-                            .background(if (signedInAccountLabel != null) Color(0xFFFF0033) else Color(0xFF262A34))
+                            .background(if (isSignedIn) Color(0xFFB3261E) else Color(0xFF232832))
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isSignedIn) Color(0xFFFF8A9B) else Color(0xFF5A6270),
+                                shape = CircleShape
+                            )
                             .clickable { showProfilePopup = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = badgeText,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
+                        Icon(
+                            imageVector = Icons.Outlined.AccountCircle,
+                            contentDescription = "Account",
+                            tint = Color.White,
+                            modifier = Modifier.size(23.dp)
                         )
                     }
                 }
@@ -372,37 +508,39 @@ fun HomeScreen() {
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Mood Chips Row
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(moods) { mood ->
-                    val active = mood == selectedMood
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                selectedMood = mood
-                                searchQuery = ""
-                                scope.launch {
-                                    isLoading = true
-                                    tracks = repository.getTracks(mood, "")
-                                    isLoading = false
-                                }
-                            },
-                        color = if (active) Color.White else Color(0xFF232832).copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text(
-                            text = mood,
-                            color = if (active) Color.Black else Color.White,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
+            // Mood Chips Row (hidden on Library tab)
+            if (selectedTab != 2) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(moods) { mood ->
+                        val active = mood == selectedMood
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selectedMood = mood
+                                    searchQuery = ""
+                                    scope.launch {
+                                        isLoading = true
+                                        tracks = repository.getTracks(mood, "")
+                                        isLoading = false
+                                    }
+                                },
+                            color = if (active) Color.White else Color(0xFF232832).copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = mood,
+                                color = if (active) Color.Black else Color.White,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -418,7 +556,444 @@ fun HomeScreen() {
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (isLoading) {
+            if (selectedTab == 2) {
+                val combinedLibrarySongs = remember(savedTracks, accountLibraryTracks) {
+                    (accountLibraryTracks + savedTracks).distinctBy { it.id }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 165.dp)
+                    ) {
+                        item {
+                            val libraryFilters = listOf("Tracks", "Playlists", "Artists", "Albums")
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(libraryFilters) { filter ->
+                                    val active = selectedLibraryFilter == filter
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { selectedLibraryFilter = filter },
+                                        color = if (active) Color(0xFFEDD6D6) else Color(0xFF232832),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(
+                                            text = filter,
+                                            color = if (active) Color(0xFF2B1114) else Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Surface(
+                                    color = Color(0xFF2A2124),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Recent activity",
+                                            color = Color(0xFFF3DADA),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowDown,
+                                            contentDescription = null,
+                                            tint = Color(0xFFF3DADA),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF232832))
+                                        .padding(2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (!isLibraryGridView) Color(0xFFB3261E) else Color.Transparent)
+                                            .clickable { isLibraryGridView = false }
+                                            .padding(7.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                            contentDescription = "List",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isLibraryGridView) Color(0xFFB3261E) else Color.Transparent)
+                                            .clickable { isLibraryGridView = true }
+                                            .padding(7.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.GridView,
+                                            contentDescription = "Grid",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                        }
+
+                        if (!isSignedIn) {
+                            item {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { showProfilePopup = true },
+                                    color = Color(0xFF28191D),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AccountCircle,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFF8A9B),
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Connect your Gmail / YouTube Music",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Tap here to sign in or paste cookie token to load your library",
+                                                color = Color(0xFFCBB2B5),
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(14.dp))
+                            }
+                        }
+
+                        if (isLibraryGridView) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        LibraryQuickCard(
+                                            title = "Liked Music",
+                                            subtitle = "${combinedLibrarySongs.size} songs",
+                                            icon = Icons.Default.Favorite,
+                                            gradient = listOf(Color(0xFFE91E63), Color(0xFF8E24AA)),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                if (combinedLibrarySongs.isNotEmpty()) {
+                                                    tracks = combinedLibrarySongs
+                                                    playTrack(combinedLibrarySongs.first())
+                                                } else if (savedSessionCookie.isNotBlank()) {
+                                                    scope.launch { syncAccountLibrary(savedSessionCookie) }
+                                                }
+                                            }
+                                        )
+                                        LibraryQuickCard(
+                                            title = "Downloaded",
+                                            subtitle = "Offline songs",
+                                            icon = Icons.Default.Download,
+                                            gradient = listOf(Color(0xFFFF9800), Color(0xFFF57C00)),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                statusMessage = "80MB ExoPlayer offline cache active"
+                                            }
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        LibraryQuickCard(
+                                            title = "My top 100",
+                                            subtitle = "Your top songs",
+                                            icon = Icons.AutoMirrored.Filled.TrendingUp,
+                                            gradient = listOf(Color(0xFF66BB6A), Color(0xFF2E7D32)),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                tracks.firstOrNull()?.let { playTrack(it) }
+                                            }
+                                        )
+                                        LibraryQuickCard(
+                                            title = "Cached",
+                                            subtitle = "${tracks.size} cached songs",
+                                            icon = Icons.Default.Cached,
+                                            gradient = listOf(Color(0xFF26A69A), Color(0xFF1E88E5)),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                tracks.firstOrNull()?.let { playTrack(it) }
+                                            }
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(16.dp))
+                            }
+                        }
+
+                        item {
+                            Text(
+                                text = "Playlists",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                        }
+
+                        items(customPlaylists) { playlist ->
+                            val countText = if (playlist.id == "pl_1") {
+                                "Auto playlist • ${combinedLibrarySongs.size} tracks"
+                            } else {
+                                "${playlist.subtitle} • ${playlist.trackCount} tracks"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (playlist.id == "pl_1" && combinedLibrarySongs.isNotEmpty()) {
+                                            tracks = combinedLibrarySongs
+                                            playTrack(combinedLibrarySongs.first())
+                                        } else {
+                                            scope.launch {
+                                                isLoading = true
+                                                tracks = repository.searchTracksOrDefault(selectedMood, playlist.title)
+                                                isLoading = false
+                                                selectedTab = 0
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (playlist.coverUrl.isBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(0xFFAB47BC), Color(0xFFEC407A))
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ThumbUp,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                } else {
+                                    SharpTrackArtwork(
+                                        url = playlist.coverUrl,
+                                        videoId = null,
+                                        contentDescription = playlist.title,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = playlist.title,
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = countText,
+                                        color = Color(0xFFB0B7C3),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = null,
+                                    tint = Color(0xFFD0D6E0)
+                                )
+                            }
+                        }
+
+                        item {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Your Library Songs (${combinedLibrarySongs.size})",
+                                    color = Color.White,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (isSyncingLibrary) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (combinedLibrarySongs.isEmpty()) {
+                            item {
+                                Text(
+                                    text = if (isSignedIn) {
+                                        "No synced songs yet. Tap Sync above or Save songs while playing."
+                                    } else {
+                                        "Sign in from the top-right profile icon or Save songs to see them here."
+                                    },
+                                    color = Color(0xFF9AA0AC),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                        } else {
+                            items(combinedLibrarySongs) { track ->
+                                val isCurrent = track.id == currentTrack?.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            tracks = combinedLibrarySongs
+                                            playTrack(track)
+                                        }
+                                        .background(if (isCurrent) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+                                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    SharpTrackArtwork(
+                                        url = track.thumbnailUrl,
+                                        videoId = track.id,
+                                        contentDescription = track.title,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = track.artist,
+                                            color = Color(0xFFB0B7C3),
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(onClick = { playTrack(track) }) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "Options",
+                                            tint = Color(0xFFD0D6E0)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 148.dp)
+                            .clip(CircleShape)
+                            .clickable { showCreatePlaylistDialog = true },
+                        color = Color(0xFFF3ECEC),
+                        shape = CircleShape,
+                        shadowElevation = 6.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "New Playlist",
+                                tint = Color(0xFF14181F),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "New",
+                                color = Color(0xFF14181F),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else if (isLoading) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -432,8 +1007,6 @@ fun HomeScreen() {
                     }
                 }
             } else {
-                val listToShow = if (selectedTab == 2) savedTracks else tracks
-
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 145.dp)
@@ -475,16 +1048,6 @@ fun HomeScreen() {
                                 }
                             }
                         }
-                    } else if (selectedTab == 2) {
-                        item {
-                            Text(
-                                text = "Saved songs (${savedTracks.size})",
-                                color = Color.White,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                            )
-                        }
                     } else if (selectedTab == 3) {
                         item {
                             Surface(
@@ -512,7 +1075,7 @@ fun HomeScreen() {
                         }
                     }
 
-                    val displayRows = if (selectedTab == 0) listToShow.take(4) else listToShow
+                    val displayRows = if (selectedTab == 0) tracks.take(4) else tracks
                     items(displayRows) { track ->
                         val isCurrent = track.id == currentTrack?.id
                         Row(
@@ -776,7 +1339,7 @@ fun HomeScreen() {
             }
         }
 
-        // TF Profile & Gmail Sign-in Pop-up Sheet
+        // Profile & Gmail / Cookie Sign-in Pop-up Sheet
         AnimatedVisibility(
             visible = showProfilePopup,
             enter = slideInVertically(initialOffsetY = { it }),
@@ -805,7 +1368,6 @@ fun HomeScreen() {
                             .padding(horizontal = 16.dp, vertical = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Primary Sign in with Gmail card
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -840,16 +1402,16 @@ fun HomeScreen() {
                                 Spacer(modifier = Modifier.width(16.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (signedInAccountLabel != null) "Signed in" else "Sign in with Gmail",
+                                        text = if (isSignedIn) "Signed in" else "Sign in with Gmail",
                                         color = Color(0xFF1D1B1B),
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (signedInAccountLabel != null) {
+                                    if (isSignedIn) {
                                         Text(
-                                            text = signedInAccountLabel.orEmpty(),
+                                            text = signedInAccountLabel ?: "Cookie Session Active",
                                             color = Color(0xFF5C4B4B),
                                             fontSize = 12.sp,
                                             maxLines = 1,
@@ -862,14 +1424,13 @@ fun HomeScreen() {
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Log in with token / Sign out option
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
                                 .clickable {
-                                    if (signedInAccountLabel != null) {
-                                        saveAccount(null)
+                                    if (isSignedIn) {
+                                        saveAccountAndToken(null)
                                         showProfilePopup = false
                                     } else {
                                         showProfilePopup = false
@@ -886,14 +1447,14 @@ fun HomeScreen() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (signedInAccountLabel != null) Icons.Default.Logout else Icons.Default.Key,
+                                    imageVector = if (isSignedIn) Icons.Default.Logout else Icons.Default.Key,
                                     contentDescription = null,
                                     tint = Color(0xFF3A2F2F),
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Text(
-                                    text = if (signedInAccountLabel != null) "Sign out" else "Log in with token",
+                                    text = if (isSignedIn) "Sign out" else "Log in with token",
                                     color = Color(0xFF262222),
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium
@@ -908,7 +1469,7 @@ fun HomeScreen() {
                             label = "Statistics",
                             onClick = {
                                 showProfilePopup = false
-                                statusMessage = "Saved songs: ${savedTracks.size} • Mood: $selectedMood"
+                                statusMessage = "Library songs: ${(accountLibraryTracks + savedTracks).distinctBy { it.id }.size}"
                             }
                         )
 
@@ -919,7 +1480,10 @@ fun HomeScreen() {
                             label = "Integrations",
                             onClick = {
                                 showProfilePopup = false
-                                statusMessage = "ExoPlayer + InnerTube stream engine active"
+                                if (savedSessionCookie.isNotBlank()) {
+                                    scope.launch { syncAccountLibrary(savedSessionCookie) }
+                                }
+                                statusMessage = "YouTube Music Cookie Sync & ExoPlayer active"
                             }
                         )
 
@@ -944,7 +1508,7 @@ fun HomeScreen() {
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Gmail Account & Stream Sync",
+                            text = "Gmail Account & Library Sync",
                             color = Color(0xFF6A5E5E),
                             fontSize = 12.sp
                         )
@@ -957,34 +1521,33 @@ fun HomeScreen() {
         if (showGmailSignInDialog) {
             GmailSignInWebDialog(
                 onDismiss = { showGmailSignInDialog = false },
-                onAccountDetected = { accountInfo ->
-                    saveAccount(accountInfo)
+                onAccountDetected = { accountInfo, capturedCookie ->
+                    saveAccountAndToken(accountInfo, capturedCookie)
                     showGmailSignInDialog = false
-                    statusMessage = "Gmail connected: $accountInfo"
                 }
             )
         }
 
-        // Manual Gmail / Cookie Token Dialog
+        // Manual Cookie / Token Dialog
         if (showTokenDialog) {
             AlertDialog(
                 onDismissRequest = { showTokenDialog = false },
                 containerColor = Color(0xFF1C2029),
                 titleContentColor = Color.White,
                 textContentColor = Color(0xFFD0D6E0),
-                title = { Text("Gmail / Session Token", fontWeight = FontWeight.Bold) },
+                title = { Text("Paste Cookie / Token", fontWeight = FontWeight.Bold) },
                 text = {
                     Column {
                         Text(
-                            text = "আপনার Gmail ঠিকানা বা সেশন টোকেন লিখুন:",
+                            text = "music.youtube.com থেকে কপি করা Cookie বা Gmail দিন:",
                             fontSize = 13.sp
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = manualTokenInput,
                             onValueChange = { manualTokenInput = it },
-                            placeholder = { Text("example@gmail.com", color = Color(0xFF7D8594)) },
-                            singleLine = true,
+                            placeholder = { Text("SAPISID=... বা example@gmail.com", color = Color(0xFF7D8594)) },
+                            maxLines = 3,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
@@ -998,17 +1561,67 @@ fun HomeScreen() {
                     TextButton(
                         onClick = {
                             if (manualTokenInput.isNotBlank()) {
-                                saveAccount(manualTokenInput.trim())
+                                saveAccountAndToken(manualTokenInput)
                                 manualTokenInput = ""
+                                selectedTab = 2
                             }
                             showTokenDialog = false
                         }
                     ) {
-                        Text("Save", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
+                        Text("Save & Sync", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showTokenDialog = false }) {
+                        Text("Cancel", color = Color(0xFFB0B7C3))
+                    }
+                }
+            )
+        }
+
+        // Create New Playlist Dialog
+        if (showCreatePlaylistDialog) {
+            AlertDialog(
+                onDismissRequest = { showCreatePlaylistDialog = false },
+                containerColor = Color(0xFF1C2029),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFD0D6E0),
+                title = { Text("New Playlist", fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        placeholder = { Text("Playlist name", color = Color(0xFF7D8594)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = Color(0xFF3A414E)
+                        )
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (newPlaylistName.isNotBlank()) {
+                                customPlaylists = customPlaylists + UserPlaylist(
+                                    id = "pl_${System.currentTimeMillis()}",
+                                    title = newPlaylistName.trim(),
+                                    subtitle = "Playlist • You",
+                                    trackCount = savedTracks.size,
+                                    coverUrl = savedTracks.firstOrNull()?.thumbnailUrl.orEmpty()
+                                )
+                                newPlaylistName = ""
+                            }
+                            showCreatePlaylistDialog = false
+                        }
+                    ) {
+                        Text("Create", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreatePlaylistDialog = false }) {
                         Text("Cancel", color = Color(0xFFB0B7C3))
                     }
                 }
@@ -1513,14 +2126,64 @@ fun HomeScreen() {
     }
 }
 
+@Composable
+private fun LibraryQuickCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    gradient: List<Color>,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF1A1E26))
+            .clickable(onClick = onClick)
+            .padding(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Brush.linearGradient(gradient)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = Color(0xFF1D1B1B).copy(alpha = 0.85f),
+                modifier = Modifier.size(36.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = subtitle,
+            color = Color(0xFF9EA5B2),
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun GmailSignInWebDialog(
     onDismiss: () -> Unit,
-    onAccountDetected: (String) -> Unit
+    onAccountDetected: (String, String) -> Unit
 ) {
     var pageTitle by remember { mutableStateOf("Sign in with Google") }
-    var currentUrl by remember { mutableStateOf("https://accounts.google.com/ServiceLogin?service=mail") }
+    var currentUrl by remember { mutableStateOf("https://music.youtube.com") }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1563,9 +2226,11 @@ private fun GmailSignInWebDialog(
                     }
                     TextButton(
                         onClick = {
-                            val cookies = CookieManager.getInstance().getCookie("https://accounts.google.com")
-                            val label = if (!cookies.isNullOrBlank()) "Gmail User" else "Google Account"
-                            onAccountDetected(label)
+                            val ytCookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
+                            val googleCookie = CookieManager.getInstance().getCookie("https://accounts.google.com").orEmpty()
+                            val bestCookie = if (ytCookie.isNotBlank()) ytCookie else googleCookie
+                            val label = if (bestCookie.contains("SAPISID=")) "YouTube Music Account" else "Google Account"
+                            onAccountDetected(label, bestCookie)
                         }
                     ) {
                         Text("Done", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
@@ -1593,21 +2258,15 @@ private fun GmailSignInWebDialog(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (!url.isNullOrBlank()) {
                                         currentUrl = url
-                                        if (url.contains("mail.google.com") || url.contains("myaccount.google.com")) {
-                                            view?.evaluateJavascript(
-                                                "(function(){ var m = document.body.innerText.match(/[a-zA-Z0-9._%+-]+@gmail\\.com/); return m ? m[0] : ''; })();"
-                                            ) { emailResult ->
-                                                val cleaned = emailResult?.trim('"').orEmpty()
-                                                if (cleaned.contains("@gmail.com")) {
-                                                    onAccountDetected(cleaned)
-                                                }
-                                            }
+                                        val ytCookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
+                                        if (ytCookie.contains("SAPISID=")) {
+                                            onAccountDetected("YouTube Music Account", ytCookie)
                                         }
                                     }
                                 }
                             }
 
-                            loadUrl("https://accounts.google.com/ServiceLogin?service=mail")
+                            loadUrl("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com%2F")
                         }
                     }
                 )
@@ -1618,7 +2277,7 @@ private fun GmailSignInWebDialog(
 
 @Composable
 private fun PopupMenuRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit
 ) {
@@ -1719,7 +2378,7 @@ private fun SharpTrackArtwork(
 private fun BottomNavItem(
     label: String,
     selected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     onClick: () -> Unit
 ) {
     Column(
