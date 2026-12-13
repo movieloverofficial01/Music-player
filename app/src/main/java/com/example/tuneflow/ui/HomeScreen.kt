@@ -45,6 +45,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
+import com.example.tuneflow.data.AccountPlaylistItem
 import com.example.tuneflow.data.MusicRepository
 import com.example.tuneflow.model.TrackItem
 import com.example.tuneflow.player.MusicPlayerManager
@@ -59,14 +60,6 @@ private data class FeaturedPlaylist(
     val query: String,
     val coverUrl: String,
     val accentColor: Color
-)
-
-private data class UserPlaylist(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val trackCount: Int,
-    val coverUrl: String
 )
 
 @Composable
@@ -109,6 +102,7 @@ fun HomeScreen() {
     var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var savedTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var accountLibraryTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var accountPlaylists by remember { mutableStateOf<List<AccountPlaylistItem>>(emptyList()) }
     var isSyncingLibrary by remember { mutableStateOf(false) }
     var selectedLibraryFilter by remember { mutableStateOf("Tracks") }
     var isLibraryGridView by remember { mutableStateOf(true) }
@@ -117,8 +111,14 @@ fun HomeScreen() {
     var customPlaylists by remember {
         mutableStateOf(
             listOf(
-                UserPlaylist("pl_1", "Liked Music", "Auto playlist", 0, ""),
-                UserPlaylist("pl_2", "Romance Mix", "Playlist • TuneFlow", 12, "https://i.ytimg.com/vi/kJQP7kiw5Fk/hqdefault.jpg")
+                AccountPlaylistItem(
+                    id = "pl_liked",
+                    browseId = "FEmusic_liked_videos",
+                    title = "Liked Music",
+                    subtitle = "Auto playlist",
+                    trackCount = 0,
+                    coverUrl = ""
+                )
             )
         )
     }
@@ -136,6 +136,9 @@ fun HomeScreen() {
     var manualTokenInput by remember { mutableStateOf("") }
     var signedInAccountLabel by remember {
         mutableStateOf(prefs.getString("account_label", null))
+    }
+    var savedAvatarUrl by remember {
+        mutableStateOf(prefs.getString("account_avatar", "").orEmpty())
     }
     var savedSessionCookie by remember {
         mutableStateOf(prefs.getString("session_cookie", "").orEmpty())
@@ -160,13 +163,23 @@ fun HomeScreen() {
     suspend fun syncAccountLibrary(cookieToUse: String) {
         if (cookieToUse.isBlank()) {
             accountLibraryTracks = emptyList()
+            accountPlaylists = emptyList()
             return
         }
         isSyncingLibrary = true
-        val fetched = repository.getAccountLibrary(cookieToUse)
-        accountLibraryTracks = fetched
-        if (fetched.isNotEmpty() && savedTracks.isEmpty()) {
-            savedTracks = fetched
+        val profileInfo = repository.getAccountProfileAndLibrary(cookieToUse)
+        if (profileInfo.name.isNotBlank()) {
+            signedInAccountLabel = profileInfo.name
+            prefs.edit().putString("account_label", profileInfo.name).apply()
+        }
+        if (profileInfo.avatarUrl.isNotBlank()) {
+            savedAvatarUrl = profileInfo.avatarUrl
+            prefs.edit().putString("account_avatar", profileInfo.avatarUrl).apply()
+        }
+        accountLibraryTracks = profileInfo.likedTracks
+        accountPlaylists = profileInfo.playlists
+        if (profileInfo.likedTracks.isNotEmpty() && savedTracks.isEmpty()) {
+            savedTracks = profileInfo.likedTracks
         }
         isSyncingLibrary = false
     }
@@ -198,12 +211,22 @@ fun HomeScreen() {
         }
     }
 
-    fun saveAccountAndToken(rawInput: String?, explicitCookie: String? = null) {
+    fun saveAccountAndToken(
+        rawInput: String?,
+        explicitCookie: String? = null,
+        explicitAvatar: String? = null
+    ) {
         if (rawInput.isNullOrBlank() && explicitCookie.isNullOrBlank()) {
             signedInAccountLabel = null
+            savedAvatarUrl = ""
             savedSessionCookie = ""
             accountLibraryTracks = emptyList()
-            prefs.edit().remove("account_label").remove("session_cookie").apply()
+            accountPlaylists = emptyList()
+            prefs.edit()
+                .remove("account_label")
+                .remove("account_avatar")
+                .remove("session_cookie")
+                .apply()
             return
         }
 
@@ -225,21 +248,26 @@ fun HomeScreen() {
             else -> savedSessionCookie
         }
 
+        if (!explicitAvatar.isNullOrBlank()) {
+            savedAvatarUrl = explicitAvatar
+        }
+
         signedInAccountLabel = label
         savedSessionCookie = cookieToStore
 
         prefs.edit()
             .putString("account_label", label)
+            .putString("account_avatar", savedAvatarUrl)
             .putString("session_cookie", cookieToStore)
             .apply()
 
         if (cookieToStore.isNotBlank()) {
             scope.launch {
                 syncAccountLibrary(cookieToStore)
-                statusMessage = if (accountLibraryTracks.isNotEmpty()) {
-                    "Synced ${accountLibraryTracks.size} library songs from your account"
+                statusMessage = if (accountLibraryTracks.isNotEmpty() || accountPlaylists.isNotEmpty()) {
+                    "Synced ${accountPlaylists.size} playlists & ${accountLibraryTracks.size} songs"
                 } else {
-                    "Account connected! Cookie saved for library sync"
+                    "Account connected! Tap Sync if library is loading"
                 }
             }
         } else {
@@ -341,7 +369,7 @@ fun HomeScreen() {
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top Header with clean circular Account icon
+            // Top Header with actual Account Avatar or Profile Icon
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -396,7 +424,7 @@ fun HomeScreen() {
                                 if (savedSessionCookie.isNotBlank()) {
                                     scope.launch { syncAccountLibrary(savedSessionCookie) }
                                 } else {
-                                    showProfilePopup = true
+                                    showGmailSignInDialog = true
                                 }
                             },
                             modifier = Modifier.size(32.dp)
@@ -428,6 +456,7 @@ fun HomeScreen() {
                         )
                     }
 
+                    // Account Avatar / Profile Button
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -441,12 +470,27 @@ fun HomeScreen() {
                             .clickable { showProfilePopup = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AccountCircle,
-                            contentDescription = "Account",
-                            tint = Color.White,
-                            modifier = Modifier.size(23.dp)
-                        )
+                        if (savedAvatarUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(savedAvatarUrl)
+                                    .size(Size.ORIGINAL)
+                                    .crossfade(false)
+                                    .build(),
+                                contentDescription = "Account Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountCircle,
+                                contentDescription = "Account",
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -559,6 +603,9 @@ fun HomeScreen() {
             if (selectedTab == 2) {
                 val combinedLibrarySongs = remember(savedTracks, accountLibraryTracks) {
                     (accountLibraryTracks + savedTracks).distinctBy { it.id }
+                }
+                val mergedPlaylists = remember(customPlaylists, accountPlaylists) {
+                    (customPlaylists + accountPlaylists).distinctBy { it.title }
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -674,7 +721,7 @@ fun HomeScreen() {
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .clickable { showProfilePopup = true },
+                                        .clickable { showGmailSignInDialog = true },
                                     color = Color(0xFF28191D),
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
@@ -691,13 +738,13 @@ fun HomeScreen() {
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Connect your Gmail / YouTube Music",
+                                                text = "Sign in with Gmail / YouTube Music",
                                                 color = Color.White,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = "Tap here to sign in or paste cookie token to load your library",
+                                                text = "Tap to load your playlists, liked songs & profile avatar",
                                                 color = Color(0xFFCBB2B5),
                                                 fontSize = 12.sp
                                             )
@@ -713,7 +760,7 @@ fun HomeScreen() {
                             }
                         }
 
-                        if (isLibraryGridView) {
+                        if (isLibraryGridView && selectedLibraryFilter == "Tracks") {
                             item {
                                 Column(
                                     modifier = Modifier
@@ -782,32 +829,49 @@ fun HomeScreen() {
                         }
 
                         item {
-                            Text(
-                                text = "Playlists",
-                                color = Color.White,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Playlists (${mergedPlaylists.size})",
+                                    color = Color.White,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (isSyncingLibrary) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
 
-                        items(customPlaylists) { playlist ->
-                            val countText = if (playlist.id == "pl_1") {
+                        items(mergedPlaylists) { playlist ->
+                            val countText = if (playlist.id == "pl_liked") {
                                 "Auto playlist • ${combinedLibrarySongs.size} tracks"
                             } else {
-                                "${playlist.subtitle} • ${playlist.trackCount} tracks"
+                                playlist.subtitle
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        if (playlist.id == "pl_1" && combinedLibrarySongs.isNotEmpty()) {
+                                        if (playlist.id == "pl_liked" && combinedLibrarySongs.isNotEmpty()) {
                                             tracks = combinedLibrarySongs
                                             playTrack(combinedLibrarySongs.first())
                                         } else {
                                             scope.launch {
                                                 isLoading = true
-                                                tracks = repository.searchTracksOrDefault(selectedMood, playlist.title)
+                                                val fetched = repository.getPlaylistTracks(playlist.browseId, savedSessionCookie)
+                                                tracks = fetched.ifEmpty {
+                                                    repository.searchTracksOrDefault(selectedMood, playlist.title)
+                                                }
                                                 isLoading = false
                                                 selectedTab = 0
                                             }
@@ -874,34 +938,20 @@ fun HomeScreen() {
 
                         item {
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Your Library Songs (${combinedLibrarySongs.size})",
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (isSyncingLibrary) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "Your Library Songs (${combinedLibrarySongs.size})",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
                         }
 
                         if (combinedLibrarySongs.isEmpty()) {
                             item {
                                 Text(
                                     text = if (isSignedIn) {
-                                        "No synced songs yet. Tap Sync above or Save songs while playing."
+                                        "No synced songs yet. Tap Sync or sign in via Gmail WebView."
                                     } else {
                                         "Sign in from the top-right profile icon or Save songs to see them here."
                                     },
@@ -1392,12 +1442,27 @@ fun HomeScreen() {
                                         .background(Color(0xFFB3261E)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AccountCircle,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
+                                    if (savedAvatarUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(savedAvatarUrl)
+                                                .size(Size.ORIGINAL)
+                                                .crossfade(false)
+                                                .build(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(CircleShape)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.AccountCircle,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
                                 }
                                 Spacer(modifier = Modifier.width(16.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -1469,7 +1534,7 @@ fun HomeScreen() {
                             label = "Statistics",
                             onClick = {
                                 showProfilePopup = false
-                                statusMessage = "Library songs: ${(accountLibraryTracks + savedTracks).distinctBy { it.id }.size}"
+                                statusMessage = "Playlists: ${accountPlaylists.size} • Songs: ${(accountLibraryTracks + savedTracks).distinctBy { it.id }.size}"
                             }
                         )
 
@@ -1521,8 +1586,8 @@ fun HomeScreen() {
         if (showGmailSignInDialog) {
             GmailSignInWebDialog(
                 onDismiss = { showGmailSignInDialog = false },
-                onAccountDetected = { accountInfo, capturedCookie ->
-                    saveAccountAndToken(accountInfo, capturedCookie)
+                onAccountDetected = { accountInfo, capturedCookie, capturedAvatar ->
+                    saveAccountAndToken(accountInfo, capturedCookie, capturedAvatar)
                     showGmailSignInDialog = false
                 }
             )
@@ -1605,8 +1670,9 @@ fun HomeScreen() {
                     TextButton(
                         onClick = {
                             if (newPlaylistName.isNotBlank()) {
-                                customPlaylists = customPlaylists + UserPlaylist(
+                                customPlaylists = customPlaylists + AccountPlaylistItem(
                                     id = "pl_${System.currentTimeMillis()}",
+                                    browseId = "",
                                     title = newPlaylistName.trim(),
                                     subtitle = "Playlist • You",
                                     trackCount = savedTracks.size,
@@ -2180,9 +2246,9 @@ private fun LibraryQuickCard(
 @Composable
 private fun GmailSignInWebDialog(
     onDismiss: () -> Unit,
-    onAccountDetected: (String, String) -> Unit
+    onAccountDetected: (String, String, String) -> Unit
 ) {
-    var pageTitle by remember { mutableStateOf("Sign in with Google") }
+    var pageTitle by remember { mutableStateOf("Sign in to YouTube Music") }
     var currentUrl by remember { mutableStateOf("https://music.youtube.com") }
 
     Dialog(
@@ -2230,7 +2296,7 @@ private fun GmailSignInWebDialog(
                             val googleCookie = CookieManager.getInstance().getCookie("https://accounts.google.com").orEmpty()
                             val bestCookie = if (ytCookie.isNotBlank()) ytCookie else googleCookie
                             val label = if (bestCookie.contains("SAPISID=")) "YouTube Music Account" else "Google Account"
-                            onAccountDetected(label, bestCookie)
+                            onAccountDetected(label, bestCookie, "")
                         }
                     ) {
                         Text("Done", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
@@ -2260,7 +2326,19 @@ private fun GmailSignInWebDialog(
                                         currentUrl = url
                                         val ytCookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
                                         if (ytCookie.contains("SAPISID=")) {
-                                            onAccountDetected("YouTube Music Account", ytCookie)
+                                            view?.evaluateJavascript(
+                                                "(function(){ var img = document.querySelector('img#img, button#avatar img, img[src*=\"googleusercontent.com\"]'); var src = img ? img.src : ''; var emailMatch = document.body.innerText.match(/[a-zA-Z0-9._%+-]+@gmail\\.com/); return JSON.stringify({avatar: src, email: emailMatch ? emailMatch[0] : ''}); })();"
+                                            ) { raw ->
+                                                try {
+                                                    val cleanJson = raw?.trim('"')?.replace("\\\"", "\"")?.replace("\\\\", "\\").orEmpty()
+                                                    val obj = org.json.JSONObject(cleanJson)
+                                                    val avatar = obj.optString("avatar")
+                                                    val email = obj.optString("email").ifBlank { "YouTube Music Account" }
+                                                    onAccountDetected(email, ytCookie, avatar)
+                                                } catch (_: Exception) {
+                                                    onAccountDetected("YouTube Music Account", ytCookie, "")
+                                                }
+                                            }
                                         }
                                     }
                                 }
