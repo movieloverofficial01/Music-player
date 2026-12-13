@@ -65,8 +65,25 @@ class MusicRepository(
 
     suspend fun getStreamUri(videoId: String): String? = streamResolver.resolveAudioStreamUrl(videoId)
 
+    private fun isLikelyAvatarUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.isBlank()) return false
+        if (lower.contains("ytimg.com") || lower.contains("ggpht.com/p/")) return false
+        return lower.contains("googleusercontent.com/a/") ||
+            lower.contains("googleusercontent.com/a-/") ||
+            lower.contains("yt3.ggpht.com/a/") ||
+            lower.contains("yt3.ggpht.com/a-/") ||
+            lower.contains("lh3.googleusercontent.com/a")
+    }
+
     private fun postBrowse(cookie: String, browseId: String): JSONObject? {
         return try {
+            val cleanBrowseId = if (browseId.startsWith("PL") || browseId.startsWith("OLAK5uy_")) {
+                "VL$browseId"
+            } else {
+                browseId
+            }
+
             val sapisid = cookie.split(";")
                 .map { it.trim() }
                 .firstOrNull { it.startsWith("SAPISID=") || it.startsWith("__Secure-3PAPISID=") }
@@ -76,7 +93,7 @@ class MusicRepository(
             val origin = "https://music.youtube.com"
             val timestamp = System.currentTimeMillis() / 1000L
             val authHeader = if (sapisid.isNotBlank()) {
-                val raw = "$timestamp $sapisid $origin"
+                val raw = "$timestamp $sapisid$origin"
                 val digest = MessageDigest.getInstance("SHA-1")
                     .digest(raw.toByteArray(Charsets.UTF_8))
                     .joinToString("") { "%02x".format(it) }
@@ -87,8 +104,8 @@ class MusicRepository(
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 12000
-                readTimeout = 12000
+                connectTimeout = 14000
+                readTimeout = 14000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Origin", origin)
                 setRequestProperty("Referer", "$origin/")
@@ -114,7 +131,7 @@ class MusicRepository(
                       "gl": "BD"
                     }
                   },
-                  "browseId": "$browseId"
+                  "browseId": "$cleanBrowseId"
                 }
             """.trimIndent()
 
@@ -149,6 +166,62 @@ class MusicRepository(
         return ""
     }
 
+    private fun parseTracksFromJson(json: JSONObject, moodLabel: String): List<TrackItem> {
+        val parsed = mutableListOf<TrackItem>()
+
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    val renderer = node.optJSONObject("musicResponsiveListItemRenderer")
+                    if (renderer != null) {
+                        val videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+                            .ifBlank {
+                                renderer.optJSONObject("doubleTapCommand")
+                                    ?.optJSONObject("watchEndpoint")
+                                    ?.optString("videoId").orEmpty()
+                            }
+                        val cols = renderer.optJSONArray("flexColumns")
+                        val title = extractRunsText(
+                            cols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer"),
+                            "text"
+                        )
+                        val artist = extractRunsText(
+                            cols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer"),
+                            "text"
+                        ).ifBlank { "YouTube Music" }
+                        val thumb = extractBestThumb(renderer).ifBlank {
+                            if (videoId.isNotBlank()) "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" else ""
+                        }
+
+                        if (videoId.isNotBlank() && title.isNotBlank() && parsed.none { it.id == videoId }) {
+                            parsed.add(
+                                TrackItem(
+                                    id = videoId,
+                                    title = title,
+                                    artist = artist,
+                                    thumbnailUrl = thumb,
+                                    mood = moodLabel
+                                )
+                            )
+                        }
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        walk(node.get(keys.next()))
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        walk(node.get(i))
+                    }
+                }
+            }
+        }
+
+        walk(json)
+        return parsed
+    }
+
     suspend fun getAccountProfileAndLibrary(cookie: String): AccountProfileInfo = withContext(Dispatchers.IO) {
         if (cookie.isBlank()) {
             return@withContext AccountProfileInfo("", "", emptyList(), emptyList())
@@ -167,14 +240,20 @@ class MusicRepository(
                 is JSONObject -> {
                     if (detectedName.isBlank()) {
                         val accName = extractRunsText(node, "accountName")
-                        if (accName.isNotBlank()) detectedName = accName
+                        if (accName.isNotBlank() && !accName.equals("YouTube Music Account", ignoreCase = true)) {
+                            detectedName = accName
+                        }
                     }
                     if (detectedAvatar.isBlank()) {
                         val thumbs = node.optJSONArray("thumbnails")
                         if (thumbs != null && thumbs.length() > 0) {
-                            val candidate = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
-                            if (candidate.contains("googleusercontent.com")) {
-                                detectedAvatar = if (candidate.startsWith("//")) "https:$candidate" else candidate
+                            for (i in thumbs.length() - 1 downTo 0) {
+                                val candidateRaw = thumbs.optJSONObject(i)?.optString("url").orEmpty()
+                                val candidate = if (candidateRaw.startsWith("//")) "https:$candidateRaw" else candidateRaw
+                                if (isLikelyAvatarUrl(candidate)) {
+                                    detectedAvatar = candidate
+                                    break
+                                }
                             }
                         }
                     }
@@ -186,50 +265,6 @@ class MusicRepository(
                 is JSONArray -> {
                     for (i in 0 until node.length()) {
                         scanAvatarAndName(node.get(i))
-                    }
-                }
-            }
-        }
-
-        fun scanTracks(node: Any?) {
-            when (node) {
-                is JSONObject -> {
-                    val renderer = node.optJSONObject("musicResponsiveListItemRenderer")
-                    if (renderer != null) {
-                        val videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
-                        val cols = renderer.optJSONArray("flexColumns")
-                        val title = extractRunsText(
-                            cols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer"),
-                            "text"
-                        )
-                        val artist = extractRunsText(
-                            cols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer"),
-                            "text"
-                        ).ifBlank { "YouTube Music" }
-                        val thumb = extractBestThumb(renderer).ifBlank {
-                            if (videoId.isNotBlank()) "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg" else ""
-                        }
-
-                        if (videoId.isNotBlank() && title.isNotBlank() && likedTracks.none { it.id == videoId }) {
-                            likedTracks.add(
-                                TrackItem(
-                                    id = videoId,
-                                    title = title,
-                                    artist = artist,
-                                    thumbnailUrl = thumb,
-                                    mood = "Liked"
-                                )
-                            )
-                        }
-                    }
-                    val keys = node.keys()
-                    while (keys.hasNext()) {
-                        scanTracks(node.get(keys.next()))
-                    }
-                }
-                is JSONArray -> {
-                    for (i in 0 until node.length()) {
-                        scanTracks(node.get(i))
                     }
                 }
             }
@@ -304,18 +339,20 @@ class MusicRepository(
 
         likedJson?.let {
             scanAvatarAndName(it)
-            scanTracks(it)
+            likedTracks.addAll(parseTracksFromJson(it, "Liked"))
         }
         libraryJson?.let {
             scanAvatarAndName(it)
             scanPlaylists(it)
-            if (likedTracks.isEmpty()) scanTracks(it)
+            if (likedTracks.isEmpty()) {
+                likedTracks.addAll(parseTracksFromJson(it, "Library"))
+            }
         }
 
         AccountProfileInfo(
             name = detectedName,
             avatarUrl = detectedAvatar,
-            likedTracks = likedTracks,
+            likedTracks = likedTracks.distinctBy { it.id },
             playlists = playlists
         )
     }
@@ -323,43 +360,6 @@ class MusicRepository(
     suspend fun getPlaylistTracks(browseId: String, cookie: String): List<TrackItem> = withContext(Dispatchers.IO) {
         if (browseId.isBlank()) return@withContext emptyList()
         val json = postBrowse(cookie, browseId) ?: return@withContext emptyList()
-        val results = mutableListOf<TrackItem>()
-
-        fun walk(node: Any?) {
-            when (node) {
-                is JSONObject -> {
-                    val renderer = node.optJSONObject("musicResponsiveListItemRenderer")
-                    if (renderer != null) {
-                        val videoId = renderer.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
-                        val cols = renderer.optJSONArray("flexColumns")
-                        val title = extractRunsText(
-                            cols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer"),
-                            "text"
-                        )
-                        val artist = extractRunsText(
-                            cols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer"),
-                            "text"
-                        ).ifBlank { "YouTube Music" }
-                        val thumb = extractBestThumb(renderer).ifBlank {
-                            if (videoId.isNotBlank()) "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg" else ""
-                        }
-                        if (videoId.isNotBlank() && title.isNotBlank() && results.none { it.id == videoId }) {
-                            results.add(TrackItem(videoId, title, artist, thumb, "Playlist"))
-                        }
-                    }
-                    val keys = node.keys()
-                    while (keys.hasNext()) {
-                        walk(node.get(keys.next()))
-                    }
-                }
-                is JSONArray -> {
-                    for (i in 0 until node.length()) {
-                        walk(node.get(i))
-                    }
-                }
-            }
-        }
-        walk(json)
-        results
+        parseTracksFromJson(json, "Playlist")
     }
 }
