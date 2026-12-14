@@ -66,7 +66,7 @@ class StreamResolver {
             Log.d(TAG, "audioStreams count = ${audioList?.size ?: 0} for $videoId")
 
             var bestUrl = audioList
-                ?.maxByOrNull { it.averageBitrate }
+                ?.maxByOrNull { it.averageBitrate } // AudioStreams এর জন্য averageBitrate
                 ?.content
                 ?.takeIf { it.isNotBlank() }
 
@@ -74,7 +74,7 @@ class StreamResolver {
                 val videoList = extractor.videoStreams
                 Log.d(TAG, "Fallback to videoStreams, count = ${videoList?.size ?: 0}")
                 bestUrl = videoList
-                    ?.maxByOrNull { it.averageBitrate }
+                    ?.maxByOrNull { it.bitrate } // VideoStreams এর জন্য শুধু bitrate হবে
                     ?.content
                     ?.takeIf { it.isNotBlank() }
             }
