@@ -1,5 +1,6 @@
 package com.example.tuneflow.data
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -14,12 +15,27 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-class StreamResolver(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+class StreamResolver {
+
+    companion object {
+        private const val TAG = "TuneFlow"
+        private const val UA =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
+
+    private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .header("User-Agent", UA)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            chain.proceed(req)
+        }
         .build()
-) {
+
     private val urlCache = ConcurrentHashMap<String, String>()
 
     init {
@@ -29,29 +45,66 @@ class StreamResolver(
     }
 
     suspend fun resolveAudioStreamUrl(videoId: String): String? = withContext(Dispatchers.IO) {
-        if (videoId.isBlank()) return@withContext null
-        urlCache[videoId]?.let { return@withContext it }
+        if (videoId.isBlank()) {
+            Log.w(TAG, "resolveAudioStreamUrl: blank videoId")
+            return@withContext null
+        }
 
-        runCatching {
+        urlCache[videoId]?.let {
+            Log.d(TAG, "Cache hit for $videoId")
+            return@withContext it
+        }
+
+        try {
             val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+            Log.d(TAG, "Resolving: $watchUrl")
+
             val extractor = ServiceList.YouTube.getStreamExtractor(watchUrl)
             extractor.fetchPage()
 
-            val bestAudioUrl = extractor.audioStreams
+            val audioList = extractor.audioStreams
+            Log.d(TAG, "audioStreams count = ${audioList?.size ?: 0} for $videoId")
+
+            var bestUrl = audioList
                 ?.maxByOrNull { it.averageBitrate }
                 ?.content
                 ?.takeIf { it.isNotBlank() }
 
-            if (!bestAudioUrl.isNullOrBlank()) {
-                urlCache[videoId] = bestAudioUrl
+            if (bestUrl.isNullOrBlank()) {
+                val videoList = extractor.videoStreams
+                Log.d(TAG, "Fallback to videoStreams, count = ${videoList?.size ?: 0}")
+                bestUrl = videoList
+                    ?.maxByOrNull { it.averageBitrate }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
             }
-            bestAudioUrl
-        }.getOrNull()
+
+            if (bestUrl.isNullOrBlank()) {
+                Log.e(TAG, "No stream URL found for $videoId")
+                return@withContext null
+            }
+
+            Log.d(TAG, "Resolved $videoId -> ${bestUrl.take(80)}...")
+            urlCache[videoId] = bestUrl
+            bestUrl
+
+        } catch (e: ReCaptchaException) {
+            Log.e(TAG, "ReCaptcha on $videoId — YouTube bot detection", e)
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "Resolve failed for $videoId: ${e.javaClass.simpleName}: ${e.message}", e)
+            null
+        }
+    }
+
+    fun clearCache() {
+        urlCache.clear()
     }
 
     private class OkHttpNewPipeDownloader(
         private val client: OkHttpClient
     ) : Downloader() {
+
         @Throws(IOException::class, ReCaptchaException::class)
         override fun execute(request: Request): Response {
             val method = request.httpMethod()
@@ -60,11 +113,9 @@ class StreamResolver(
 
             val body = if (dataToSend != null) {
                 dataToSend.toRequestBody(null, 0, dataToSend.size)
-            } else if (method.equals("POST", ignoreCase = true) || method.equals("PUT", ignoreCase = true)) {
+            } else if (method.equals("POST", true) || method.equals("PUT", true)) {
                 ByteArray(0).toRequestBody(null, 0, 0)
-            } else {
-                null
-            }
+            } else null
 
             val reqBuilder = okhttp3.Request.Builder()
                 .url(url)
@@ -72,9 +123,7 @@ class StreamResolver(
 
             request.headers().forEach { (name, values) ->
                 reqBuilder.removeHeader(name)
-                values.forEach { value ->
-                    reqBuilder.addHeader(name, value)
-                }
+                values.forEach { value -> reqBuilder.addHeader(name, value) }
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
