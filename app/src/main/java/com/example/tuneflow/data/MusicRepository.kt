@@ -78,8 +78,6 @@ class MusicRepository(
         return try {
             val origin = "https://music.youtube.com"
             val url = URL("https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false")
-            
-            // সঠিক এবং বর্তমান ক্লায়েন্ট ভার্সন
             val clientVersion = "1.20241101.00.00"
             val authHeader = buildAuthHeader(cookie, origin)
 
@@ -97,9 +95,7 @@ class MusicRepository(
                 setRequestProperty("X-Youtube-Client-Name", "67")
                 setRequestProperty("X-Youtube-Client-Version", clientVersion)
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                if (authHeader.isNotBlank()) {
-                    setRequestProperty("Authorization", authHeader)
-                }
+                if (authHeader.isNotBlank()) setRequestProperty("Authorization", authHeader)
             }
 
             val payload = """
@@ -118,20 +114,12 @@ class MusicRepository(
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val responseText = conn.inputStream.bufferedReader().use { it.readText() }
             JSONObject(responseText)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
+        } catch (e: Exception) { null }
     }
 
     private fun postBrowse(cookie: String, browseId: String): JSONObject? {
         return try {
-            val cleanBrowseId = if (browseId.startsWith("PL") || browseId.startsWith("OLAK5uy_")) {
-                "VL$browseId"
-            } else {
-                browseId
-            }
-
+            val cleanBrowseId = if (browseId.startsWith("PL") || browseId.startsWith("OLAK5uy_")) "VL$browseId" else browseId
             val origin = "https://music.youtube.com"
             val clientVersion = "1.20241101.00.00"
             val authHeader = buildAuthHeader(cookie, origin)
@@ -151,9 +139,7 @@ class MusicRepository(
                 setRequestProperty("X-Youtube-Client-Name", "67")
                 setRequestProperty("X-Youtube-Client-Version", clientVersion)
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                if (authHeader.isNotBlank()) {
-                    setRequestProperty("Authorization", authHeader)
-                }
+                if (authHeader.isNotBlank()) setRequestProperty("Authorization", authHeader)
             }
 
             val payload = """
@@ -173,10 +159,51 @@ class MusicRepository(
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val responseText = conn.inputStream.bufferedReader().use { it.readText() }
             JSONObject(responseText)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
+        } catch (e: Exception) { null }
+    }
+
+    private fun fetchContinuation(cookie: String, continuationToken: String): JSONObject? {
+        return try {
+            val origin = "https://music.youtube.com"
+            val clientVersion = "1.20241101.00.00"
+            val authHeader = buildAuthHeader(cookie, origin)
+
+            val url = URL("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 14000
+                readTimeout = 14000
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Origin", origin)
+                setRequestProperty("Referer", "$origin/")
+                setRequestProperty("Cookie", cookie)
+                setRequestProperty("X-Goog-AuthUser", "0")
+                setRequestProperty("X-Origin", origin)
+                setRequestProperty("X-Youtube-Client-Name", "67")
+                setRequestProperty("X-Youtube-Client-Version", clientVersion)
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                if (authHeader.isNotBlank()) setRequestProperty("Authorization", authHeader)
+            }
+
+            val payload = """
+                {
+                  "context": {
+                    "client": {
+                      "clientName": "WEB_REMIX",
+                      "clientVersion": "$clientVersion",
+                      "hl": "en",
+                      "gl": "BD"
+                    }
+                  },
+                  "continuation": "$continuationToken"
+                }
+            """.trimIndent()
+
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(responseText)
+        } catch (e: Exception) { null }
     }
 
     private fun extractRunsText(obj: JSONObject?, key: String): String {
@@ -232,22 +259,39 @@ class MusicRepository(
         return parsed
     }
 
-    private fun findAccountHeader(node: Any?): JSONObject? {
+    private fun findContinuationToken(node: Any?): String? {
         if (node == null) return null
         when (node) {
             is JSONObject -> {
-                if (node.has("activeAccountHeaderRenderer")) {
-                    return node.optJSONObject("activeAccountHeaderRenderer")
+                val continuationCommand = node.optJSONObject("continuationCommand")
+                if (continuationCommand != null) {
+                    val token = continuationCommand.optString("token")
+                    if (token.isNotBlank()) return token
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    findAccountHeader(node.get(keys.next()))?.let { return it }
+                    findContinuationToken(node.get(keys.next()))?.let { return it }
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    findAccountHeader(node.get(i))?.let { return it }
+                    findContinuationToken(node.get(i))?.let { return it }
                 }
+            }
+        }
+        return null
+    }
+
+    private fun findAccountHeader(node: Any?): JSONObject? {
+        if (node == null) return null
+        when (node) {
+            is JSONObject -> {
+                if (node.has("activeAccountHeaderRenderer")) return node.optJSONObject("activeAccountHeaderRenderer")
+                val keys = node.keys()
+                while (keys.hasNext()) { findAccountHeader(node.get(keys.next()))?.let { return it } }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) { findAccountHeader(node.get(i))?.let { return it } }
             }
         }
         return null
@@ -322,7 +366,6 @@ class MusicRepository(
         val likedJson = postBrowse(cookie, "FEmusic_liked_videos")
         likedJson?.let { likedTracks.addAll(parseTracksFromJson(it, "Liked")) }
 
-        // প্লেলিস্ট খোঁজার জন্য সঠিক এন্ডপয়েন্ট
         val playlistsJson = postBrowse(cookie, "FEmusic_liked_playlists")
         playlistsJson?.let { scanPlaylists(it, playlists) }
 
@@ -336,7 +379,24 @@ class MusicRepository(
 
     suspend fun getPlaylistTracks(browseId: String, cookie: String): List<TrackItem> = withContext(Dispatchers.IO) {
         if (browseId.isBlank()) return@withContext emptyList()
-        val json = postBrowse(cookie, browseId) ?: return@withContext emptyList()
-        parseTracksFromJson(json, "Playlist")
+        
+        val allTracks = mutableListOf<TrackItem>()
+        var currentJson = postBrowse(cookie, browseId) ?: return@withContext emptyList()
+        
+        var safetyCounter = 0
+        val maxPages = 50 // ৫০ পেজ পর্যন্ত লোড করবে
+        
+        while (safetyCounter < maxPages) {
+            val pageTracks = parseTracksFromJson(currentJson, "Playlist")
+            allTracks.addAll(pageTracks)
+            
+            val nextToken = findContinuationToken(currentJson)
+            if (nextToken.isNullOrBlank()) break
+            
+            currentJson = fetchContinuation(cookie, nextToken) ?: break
+            safetyCounter++
+        }
+        
+        return@withContext allTracks.distinctBy { it.id }
     }
 }
