@@ -643,7 +643,13 @@ fun HomeScreen() {
                     (accountLibraryTracks + savedTracks).distinctBy { it.id }
                 }
                 val mergedPlaylists = remember(customPlaylists, accountPlaylists) {
-                    (customPlaylists + accountPlaylists).distinctBy { it.browseId.ifBlank { it.title } }
+    // ডুপ্লিকেট "Liked Music" বাদ দেওয়া হচ্ছে
+    val allPlaylists = customPlaylists + accountPlaylists
+    allPlaylists.distinctBy { 
+        if (it.title.contains("Liked Music", ignoreCase = true)) "Liked Music_Fixed"
+        else if (it.browseId.isNotBlank()) it.browseId 
+        else it.title
+    }
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
