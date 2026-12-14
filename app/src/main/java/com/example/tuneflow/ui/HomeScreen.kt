@@ -109,7 +109,6 @@ fun HomeScreen() {
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
-    // Opened Playlist Detail Sheet State
     var openedPlaylist by remember { mutableStateOf<AccountPlaylistItem?>(null) }
     var openedPlaylistTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var isLoadingPlaylistTracks by remember { mutableStateOf(false) }
@@ -135,7 +134,6 @@ fun HomeScreen() {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var playJob by remember { mutableStateOf<Job?>(null) }
 
-    // Profile Popup & Gmail / Cookie Login State
     var showProfilePopup by remember { mutableStateOf(false) }
     var showGmailSignInDialog by remember { mutableStateOf(false) }
     var showTokenDialog by remember { mutableStateOf(false) }
@@ -1279,7 +1277,7 @@ fun HomeScreen() {
             }
         }
 
-        // Playlist Detail Overlay when a playlist is tapped
+        // Playlist Detail Overlay
         AnimatedVisibility(
             visible = openedPlaylist != null,
             enter = slideInVertically(initialOffsetY = { it }),
@@ -2486,16 +2484,38 @@ private fun GmailSignInWebDialog(
                                             view?.evaluateJavascript(
                                                 """
                                                 (function(){
-                                                  var imgs = Array.from(document.querySelectorAll('img'));
-                                                  var avatarImg = imgs.find(function(i){
-                                                    var s = i.src || '';
-                                                    return (s.includes('googleusercontent.com/a/') || s.includes('googleusercontent.com/a-/') || s.includes('yt3.ggpht.com/a/') || s.includes('yt3.ggpht.com/a-/')) && !s.includes('/p/');
-                                                  });
-                                                  var avatar = avatarImg ? avatarImg.src : '';
-                                                  var emailMatch = document.body.innerText.match(/[a-zA-Z0-9._%+-]+@gmail\.com/);
-                                                  var nameEl = document.querySelector('[aria-label*="Google Account"], [aria-label*="Account"]');
-                                                  var label = emailMatch ? emailMatch[0] : (nameEl ? nameEl.getAttribute('aria-label') : '');
-                                                  return JSON.stringify({avatar: avatar, label: label || ''});
+                                                  var avatar = '';
+                                                  var label = '';
+                                                  try {
+                                                      if (window.ytInitialData) {
+                                                          var jsonStr = JSON.stringify(window.ytInitialData);
+                                                          var nameMatch = jsonStr.match(/"accountName":\{"simpleText":"(.*?)"\}/);
+                                                          if (nameMatch) label = nameMatch[1];
+                                                          if (!label) {
+                                                              var emailMatch = jsonStr.match(/"email":\{"simpleText":"(.*?)"\}/);
+                                                              if (emailMatch) label = emailMatch[1];
+                                                          }
+                                                          var avatarMatch = jsonStr.match(/"accountPhoto":\{"thumbnails":\[\{.*?"url":"(.*?)"/);
+                                                          if (avatarMatch) {
+                                                              avatar = avatarMatch[1].replace(/\\u003d/g, '=').replace(/\\u0026/g, '&');
+                                                              if (avatar.startsWith('//')) avatar = 'https:' + avatar;
+                                                          }
+                                                      }
+                                                  } catch(e) {}
+                                                  
+                                                  if (!avatar) {
+                                                      var imgs = Array.from(document.querySelectorAll('img'));
+                                                      var avatarImg = imgs.find(function(i){
+                                                        var s = i.src || '';
+                                                        return (s.includes('googleusercontent.com/a/') || s.includes('yt3.ggpht.com/a/')) && !s.includes('/p/');
+                                                      });
+                                                      if (avatarImg) avatar = avatarImg.src;
+                                                  }
+                                                  if (!label) {
+                                                      var emailMatch = document.body.innerText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+/);
+                                                      if (emailMatch) label = emailMatch[0];
+                                                  }
+                                                  return JSON.stringify({avatar: avatar, label: label || 'Google Account'});
                                                 })();
                                                 """.trimIndent()
                                             ) { raw ->
