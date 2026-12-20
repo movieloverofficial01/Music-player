@@ -66,7 +66,7 @@ private data class FeaturedPlaylist(
 fun HomeScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val repository = remember { MusicRepository() }
+    val repository = remember { MusicRepository(context.applicationContext) }
     val prefs = remember { context.getSharedPreferences("tuneflow_auth", Context.MODE_PRIVATE) }
 
     val moods = listOf("Relax", "Sleep", "Romance", "Sad", "Energize")
@@ -108,6 +108,11 @@ fun HomeScreen() {
     var isLibraryGridView by remember { mutableStateOf(true) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+
+    // === New: Add playlist from link ===
+    var showAddPlaylistChooser by remember { mutableStateOf(false) }
+    var showAddLinkDialog by remember { mutableStateOf(false) }
+    var playlistLinkInput by remember { mutableStateOf("") }
 
     var openedPlaylist by remember { mutableStateOf<AccountPlaylistItem?>(null) }
     var openedPlaylistTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
@@ -163,6 +168,11 @@ fun HomeScreen() {
         )
     val showAudioLoading = isResolvingAudio || MusicPlayerManager.isBuffering
     val isSignedIn = !signedInAccountLabel.isNullOrBlank() || savedSessionCookie.isNotBlank()
+
+    // === Moved to top-level so playlist overlay refresh button can access it ===
+    val combinedLibrarySongs = remember(savedTracks, accountLibraryTracks) {
+        (accountLibraryTracks + savedTracks).distinctBy { it.id }
+    }
 
     fun isValidUserAvatar(url: String): Boolean {
         val lower = url.lowercase()
@@ -302,15 +312,20 @@ fun HomeScreen() {
             if (!streamUrl.isNullOrBlank()) {
                 MusicPlayerManager.playUrl(context, streamUrl)
             } else {
-                statusMessage = "এই গানটির স্ট্রিম লিংক পাওয়া যায়নি, পরের গান চেষ্টা করুন।"
+                statusMessage = "এই গানটির স্ট্রিম লিংক পাওয়া যায়নি, পরের গান চেষ্টা করুন।"
             }
             isResolvingAudio = false
         }
     }
 
-    fun openPlaylistDetail(playlist: AccountPlaylistItem, allLibrarySongs: List<TrackItem>) {
+    // === UPDATED: cache-aware openPlaylistDetail ===
+    fun openPlaylistDetail(
+        playlist: AccountPlaylistItem,
+        allLibrarySongs: List<TrackItem>,
+        forceRefresh: Boolean = false
+    ) {
         openedPlaylist = playlist
-        openedPlaylistTracks = emptyList()
+
         if (playlist.id == "pl_liked") {
             openedPlaylistTracks = allLibrarySongs
             isLoadingPlaylistTracks = false
@@ -321,11 +336,57 @@ fun HomeScreen() {
             isLoadingPlaylistTracks = false
             return
         }
+
+        // Instant memory cache hit → no loading spinner
+        if (!forceRefresh) {
+            val memCached = repository.getCachedPlaylistTracksMem(playlist.browseId)
+            if (memCached != null && memCached.isNotEmpty()) {
+                openedPlaylistTracks = memCached
+                isLoadingPlaylistTracks = false
+                return
+            }
+        }
+
+        openedPlaylistTracks = emptyList()
         isLoadingPlaylistTracks = true
+
         scope.launch {
-            val fetched = repository.getPlaylistTracks(playlist.browseId, savedSessionCookie)
+            val fetched = repository.getPlaylistTracks(
+                playlist.browseId,
+                savedSessionCookie,
+                forceRefresh
+            )
             openedPlaylistTracks = fetched
             isLoadingPlaylistTracks = false
+        }
+    }
+
+    // === NEW: add playlist from link ===
+    fun addPlaylistByLink(rawLink: String) {
+        val id = repository.extractPlaylistIdFromUrl(rawLink)
+        if (id.isNullOrBlank()) {
+            statusMessage = "Invalid playlist link — try music.youtube.com/playlist?list=..."
+            return
+        }
+
+        if (customPlaylists.any { it.browseId == id } ||
+            accountPlaylists.any { it.browseId == id }
+        ) {
+            statusMessage = "এই playlist আগেই library-তে আছে"
+            return
+        }
+
+        statusMessage = "Loading playlist from link..."
+
+        scope.launch {
+            val added = repository.addPlaylistFromId(id, savedSessionCookie)
+            if (added == null) {
+                statusMessage = "Playlist load হয়নি। Private হলে আগে sign in করো।"
+                return@launch
+            }
+            customPlaylists = customPlaylists + added
+            statusMessage = "Added: ${added.title} (${added.trackCount} tracks)"
+            selectedTab = 2
         }
     }
 
@@ -639,15 +700,12 @@ fun HomeScreen() {
             Spacer(modifier = Modifier.height(8.dp))
 
             if (selectedTab == 2) {
-                val combinedLibrarySongs = remember(savedTracks, accountLibraryTracks) {
-                    (accountLibraryTracks + savedTracks).distinctBy { it.id }
-                }
-                // এখানে ডুপ্লিকেট Liked Music ফিল্টার করা হয়েছে
+                // mergedPlaylists (combinedLibrarySongs এখন top-level এ declare করা)
                 val mergedPlaylists = remember(customPlaylists, accountPlaylists) {
                     val allPlaylists = customPlaylists + accountPlaylists
-                    allPlaylists.distinctBy { 
+                    allPlaylists.distinctBy {
                         if (it.title.contains("Liked Music", ignoreCase = true)) "Liked Music_Fixed"
-                        else if (it.browseId.isNotBlank()) it.browseId 
+                        else if (it.browseId.isNotBlank()) it.browseId
                         else it.title
                     }
                 }
@@ -894,6 +952,8 @@ fun HomeScreen() {
                         items(mergedPlaylists) { playlist ->
                             val countText = if (playlist.id == "pl_liked") {
                                 "Auto playlist • ${combinedLibrarySongs.size} tracks"
+                            } else if (playlist.trackCount > 0) {
+                                "${playlist.trackCount} tracks • ${playlist.subtitle}"
                             } else {
                                 playlist.subtitle
                             }
@@ -1039,12 +1099,13 @@ fun HomeScreen() {
                         }
                     }
 
+                    // FAB → now opens chooser (create new or add from link)
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 148.dp)
                             .clip(CircleShape)
-                            .clickable { showCreatePlaylistDialog = true },
+                            .clickable { showAddPlaylistChooser = true },
                         color = Color(0xFFF3ECEC),
                         shape = CircleShape,
                         shadowElevation = 6.dp
@@ -1326,6 +1387,18 @@ fun HomeScreen() {
                                     color = Color(0xFFB0B7C3),
                                     fontSize = 12.sp
                                 )
+                            }
+                            // === NEW: Refresh button (bypass cache) ===
+                            if (playlist.browseId.isNotBlank() && playlist.id != "pl_liked") {
+                                IconButton(onClick = {
+                                    openPlaylistDetail(playlist, combinedLibrarySongs, forceRefresh = true)
+                                }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Refresh",
+                                        tint = Color.White
+                                    )
+                                }
                             }
                             if (openedPlaylistTracks.isNotEmpty()) {
                                 Surface(
@@ -1696,7 +1769,7 @@ fun HomeScreen() {
                             label = "Statistics",
                             onClick = {
                                 showProfilePopup = false
-                                statusMessage = "Playlists: ${accountPlaylists.size} • Songs: ${(accountLibraryTracks + savedTracks).distinctBy { it.id }.size}"
+                                statusMessage = "Playlists: ${accountPlaylists.size} • Songs: ${combinedLibrarySongs.size}"
                             }
                         )
 
@@ -1800,6 +1873,173 @@ fun HomeScreen() {
                 },
                 dismissButton = {
                     TextButton(onClick = { showTokenDialog = false }) {
+                        Text("Cancel", color = Color(0xFFB0B7C3))
+                    }
+                }
+            )
+        }
+
+        // === NEW: Choose create new OR add from link ===
+        if (showAddPlaylistChooser) {
+            AlertDialog(
+                onDismissRequest = { showAddPlaylistChooser = false },
+                containerColor = Color(0xFF1C2029),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFD0D6E0),
+                title = { Text("Add Playlist", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showAddPlaylistChooser = false
+                                    showCreatePlaylistDialog = true
+                                },
+                            color = Color(0xFF262C38),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = Color.White
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        "Create new playlist",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        "Empty playlist with your own name",
+                                        color = Color(0xFF9AA0AC),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showAddPlaylistChooser = false
+                                    showAddLinkDialog = true
+                                },
+                            color = Color(0xFF262C38),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Link,
+                                    contentDescription = null,
+                                    tint = Color.White
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        "Add from link",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        "Paste a YouTube / YouTube Music playlist link",
+                                        color = Color(0xFF9AA0AC),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showAddPlaylistChooser = false }) {
+                        Text("Cancel", color = Color(0xFFB0B7C3))
+                    }
+                }
+            )
+        }
+
+        // === NEW: Paste playlist link dialog ===
+        if (showAddLinkDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    showAddLinkDialog = false
+                    playlistLinkInput = ""
+                },
+                containerColor = Color(0xFF1C2029),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFD0D6E0),
+                title = { Text("Add Playlist from Link", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column {
+                        Text(
+                            "YouTube / YouTube Music থেকে প্লেলিস্টের লিংক পেস্ট করো:",
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = playlistLinkInput,
+                            onValueChange = { playlistLinkInput = it },
+                            placeholder = {
+                                Text(
+                                    "https://music.youtube.com/playlist?list=...",
+                                    color = Color(0xFF7D8594),
+                                    fontSize = 12.sp
+                                )
+                            },
+                            maxLines = 3,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = Color.White,
+                                unfocusedBorderColor = Color(0xFF3A414E)
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "Private playlist হলে আগে Gmail দিয়ে sign in করা লাগবে।",
+                            fontSize = 11.sp,
+                            color = Color(0xFF9AA0AC)
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val link = playlistLinkInput.trim()
+                            showAddLinkDialog = false
+                            playlistLinkInput = ""
+                            if (link.isNotBlank()) {
+                                addPlaylistByLink(link)
+                            }
+                        }
+                    ) {
+                        Text("Add", color = Color(0xFFFF6B84), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showAddLinkDialog = false
+                        playlistLinkInput = ""
+                    }) {
                         Text("Cancel", color = Color(0xFFB0B7C3))
                     }
                 }
