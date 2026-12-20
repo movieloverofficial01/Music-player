@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,6 +53,8 @@ import com.example.tuneflow.player.MusicPlayerManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 private data class FeaturedPlaylist(
@@ -109,7 +112,6 @@ fun HomeScreen() {
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
-    // === New: Add playlist from link ===
     var showAddPlaylistChooser by remember { mutableStateOf(false) }
     var showAddLinkDialog by remember { mutableStateOf(false) }
     var playlistLinkInput by remember { mutableStateOf("") }
@@ -118,19 +120,14 @@ fun HomeScreen() {
     var openedPlaylistTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var isLoadingPlaylistTracks by remember { mutableStateOf(false) }
 
+    // Load persisted custom playlists (link-added playlists persist across app restarts)
     var customPlaylists by remember {
-        mutableStateOf(
-            listOf(
-                AccountPlaylistItem(
-                    id = "pl_liked",
-                    browseId = "FEmusic_liked_videos",
-                    title = "Liked Music",
-                    subtitle = "Auto playlist",
-                    trackCount = 0,
-                    coverUrl = ""
-                )
-            )
-        )
+        mutableStateOf(loadCustomPlaylists(prefs))
+    }
+
+    // Auto-save whenever customPlaylists changes
+    LaunchedEffect(customPlaylists) {
+        saveCustomPlaylists(prefs, customPlaylists)
     }
 
     var currentTrack by remember { mutableStateOf<TrackItem?>(null) }
@@ -169,7 +166,6 @@ fun HomeScreen() {
     val showAudioLoading = isResolvingAudio || MusicPlayerManager.isBuffering
     val isSignedIn = !signedInAccountLabel.isNullOrBlank() || savedSessionCookie.isNotBlank()
 
-    // === Moved to top-level so playlist overlay refresh button can access it ===
     val combinedLibrarySongs = remember(savedTracks, accountLibraryTracks) {
         (accountLibraryTracks + savedTracks).distinctBy { it.id }
     }
@@ -318,7 +314,6 @@ fun HomeScreen() {
         }
     }
 
-    // === UPDATED: cache-aware openPlaylistDetail ===
     fun openPlaylistDetail(
         playlist: AccountPlaylistItem,
         allLibrarySongs: List<TrackItem>,
@@ -337,7 +332,6 @@ fun HomeScreen() {
             return
         }
 
-        // Instant memory cache hit → no loading spinner
         if (!forceRefresh) {
             val memCached = repository.getCachedPlaylistTracksMem(playlist.browseId)
             if (memCached != null && memCached.isNotEmpty()) {
@@ -361,7 +355,6 @@ fun HomeScreen() {
         }
     }
 
-    // === NEW: add playlist from link ===
     fun addPlaylistByLink(rawLink: String) {
         val id = repository.extractPlaylistIdFromUrl(rawLink)
         if (id.isNullOrBlank()) {
@@ -467,7 +460,6 @@ fun HomeScreen() {
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -554,7 +546,6 @@ fun HomeScreen() {
                         )
                     }
 
-                    // Account Avatar / Profile Button
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -594,7 +585,6 @@ fun HomeScreen() {
                 }
             }
 
-            // Compact Search Box
             if (selectedTab == 1) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -651,7 +641,6 @@ fun HomeScreen() {
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Mood Chips Row
             if (selectedTab != 2) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
@@ -700,7 +689,6 @@ fun HomeScreen() {
             Spacer(modifier = Modifier.height(8.dp))
 
             if (selectedTab == 2) {
-                // mergedPlaylists (combinedLibrarySongs এখন top-level এ declare করা)
                 val mergedPlaylists = remember(customPlaylists, accountPlaylists) {
                     val allPlaylists = customPlaylists + accountPlaylists
                     allPlaylists.distinctBy {
@@ -1099,7 +1087,6 @@ fun HomeScreen() {
                         }
                     }
 
-                    // FAB → now opens chooser (create new or add from link)
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -1344,7 +1331,7 @@ fun HomeScreen() {
             }
         }
 
-        // Playlist Detail Overlay
+        // Playlist Detail Overlay with auto-scroll to current playing song
         AnimatedVisibility(
             visible = openedPlaylist != null,
             enter = slideInVertically(initialOffsetY = { it }),
@@ -1388,7 +1375,6 @@ fun HomeScreen() {
                                     fontSize = 12.sp
                                 )
                             }
-                            // === NEW: Refresh button (bypass cache) ===
                             if (playlist.browseId.isNotBlank() && playlist.id != "pl_liked") {
                                 IconButton(onClick = {
                                     openPlaylistDetail(playlist, combinedLibrarySongs, forceRefresh = true)
@@ -1436,11 +1422,21 @@ fun HomeScreen() {
                                 )
                             }
                         } else {
+                            val playlistListState = rememberLazyListState()
+                            val activeTrackIdx = openedPlaylistTracks.indexOfFirst { it.id == currentTrack?.id }
+                            LaunchedEffect(openedPlaylist?.id, openedPlaylistTracks.size, currentTrack?.id) {
+                                if (activeTrackIdx > 0) {
+                                    playlistListState.scrollToItem((activeTrackIdx - 1).coerceAtLeast(0))
+                                }
+                            }
+
                             LazyColumn(
+                                state = playlistListState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 120.dp)
                             ) {
                                 items(openedPlaylistTracks) { track ->
+                                    val active = track.id == currentTrack?.id
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1449,6 +1445,7 @@ fun HomeScreen() {
                                                 playTrack(track)
                                                 openedPlaylist = null
                                             }
+                                            .background(if (active) Color.White.copy(alpha = 0.08f) else Color.Transparent)
                                             .padding(horizontal = 16.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -1464,7 +1461,7 @@ fun HomeScreen() {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = track.title,
-                                                color = Color.White,
+                                                color = if (active) Color(0xFFFF6B84) else Color.White,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -1619,7 +1616,7 @@ fun HomeScreen() {
             }
         }
 
-        // Profile & Gmail / Cookie Sign-in Pop-up Sheet
+        // Profile popup
         AnimatedVisibility(
             visible = showProfilePopup,
             enter = slideInVertically(initialOffsetY = { it }),
@@ -1817,7 +1814,6 @@ fun HomeScreen() {
             }
         }
 
-        // Gmail / Google Sign-in WebView Dialog
         if (showGmailSignInDialog) {
             GmailSignInWebDialog(
                 onDismiss = { showGmailSignInDialog = false },
@@ -1828,7 +1824,6 @@ fun HomeScreen() {
             )
         }
 
-        // Manual Cookie / Token Dialog
         if (showTokenDialog) {
             AlertDialog(
                 onDismissRequest = { showTokenDialog = false },
@@ -1879,7 +1874,6 @@ fun HomeScreen() {
             )
         }
 
-        // === NEW: Choose create new OR add from link ===
         if (showAddPlaylistChooser) {
             AlertDialog(
                 onDismissRequest = { showAddPlaylistChooser = false },
@@ -1906,11 +1900,7 @@ fun HomeScreen() {
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = null,
-                                    tint = Color.White
-                                )
+                                Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
@@ -1945,11 +1935,7 @@ fun HomeScreen() {
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Default.Link,
-                                    contentDescription = null,
-                                    tint = Color.White
-                                )
+                                Icon(Icons.Default.Link, contentDescription = null, tint = Color.White)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
@@ -1977,7 +1963,6 @@ fun HomeScreen() {
             )
         }
 
-        // === NEW: Paste playlist link dialog ===
         if (showAddLinkDialog) {
             AlertDialog(
                 onDismissRequest = {
@@ -2046,7 +2031,6 @@ fun HomeScreen() {
             )
         }
 
-        // Create New Playlist Dialog
         if (showCreatePlaylistDialog) {
             AlertDialog(
                 onDismissRequest = { showCreatePlaylistDialog = false },
@@ -2507,6 +2491,7 @@ fun HomeScreen() {
                         }
                     }
 
+                    // Up Next Queue Sheet with auto-scroll to current playing song
                     if (showQueueSheet) {
                         Box(
                             modifier = Modifier
@@ -2540,7 +2525,19 @@ fun HomeScreen() {
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                                    val queueListState = rememberLazyListState()
+                                    val activeQueueIndex = tracks.indexOfFirst { it.id == currentTrack?.id }
+                                    LaunchedEffect(showQueueSheet, currentTrack?.id, tracks.size) {
+                                        if (activeQueueIndex >= 0) {
+                                            queueListState.scrollToItem((activeQueueIndex - 1).coerceAtLeast(0))
+                                        }
+                                    }
+
+                                    LazyColumn(
+                                        state = queueListState,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         itemsIndexed(tracks) { _, item ->
                                             val active = item.id == currentTrack?.id
                                             Row(
@@ -2767,7 +2764,7 @@ private fun GmailSignInWebDialog(
                                             ) { raw ->
                                                 try {
                                                     val cleanJson = raw?.trim('"')?.replace("\\\"", "\"")?.replace("\\\\", "\\").orEmpty()
-                                                    val obj = org.json.JSONObject(cleanJson)
+                                                    val obj = JSONObject(cleanJson)
                                                     val avatar = obj.optString("avatar")
                                                     val label = obj.optString("label").ifBlank { "Google Account" }
                                                     onAccountDetected(label, ytCookie, avatar)
@@ -2930,4 +2927,60 @@ private fun formatDuration(ms: Long): String {
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
     return String.format(Locale.US, "%d:%02d", minutes, seconds)
+}
+
+// === Playlist persistence helpers ===
+private fun loadCustomPlaylists(prefs: android.content.SharedPreferences): List<AccountPlaylistItem> {
+    val defaultLiked = AccountPlaylistItem(
+        id = "pl_liked",
+        browseId = "FEmusic_liked_videos",
+        title = "Liked Music",
+        subtitle = "Auto playlist",
+        trackCount = 0,
+        coverUrl = ""
+    )
+    val raw = prefs.getString("custom_playlists_json", null)
+    if (raw.isNullOrBlank()) return listOf(defaultLiked)
+    return runCatching {
+        val arr = JSONArray(raw)
+        val list = mutableListOf<AccountPlaylistItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            val browseId = o.optString("browseId")
+            val title = o.optString("title")
+            if (id.isBlank() || title.isBlank()) continue
+            list.add(
+                AccountPlaylistItem(
+                    id = id,
+                    browseId = browseId,
+                    title = title,
+                    subtitle = o.optString("subtitle"),
+                    trackCount = o.optInt("trackCount", 0),
+                    coverUrl = o.optString("coverUrl")
+                )
+            )
+        }
+        if (list.none { it.id == "pl_liked" }) {
+            list.add(0, defaultLiked)
+        }
+        list
+    }.getOrElse { listOf(defaultLiked) }
+}
+
+private fun saveCustomPlaylists(prefs: android.content.SharedPreferences, playlists: List<AccountPlaylistItem>) {
+    runCatching {
+        val arr = JSONArray()
+        playlists.forEach { p ->
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("browseId", p.browseId)
+                put("title", p.title)
+                put("subtitle", p.subtitle)
+                put("trackCount", p.trackCount)
+                put("coverUrl", p.coverUrl)
+            })
+        }
+        prefs.edit().putString("custom_playlists_json", arr.toString()).apply()
+    }
 }
