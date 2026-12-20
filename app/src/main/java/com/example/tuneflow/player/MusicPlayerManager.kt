@@ -26,8 +26,8 @@ object MusicPlayerManager {
 
     private const val TAG = "TuneFlow"
     private const val UA =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private var exoPlayer: ExoPlayer? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -64,15 +64,22 @@ object MusicPlayerManager {
         val upstreamFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent(UA)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to "https://www.youtube.com/",
+                    "Origin" to "https://www.youtube.com",
+                    "Accept-Language" to "en-US,en;q=0.9"
+                )
+            )
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                2_000,   // minBufferMs
-                20_000,  // maxBufferMs
-                1_000,   // bufferForPlaybackMs
-                2_000    // bufferForPlaybackAfterRebufferMs
+                2_000,
+                25_000,
+                1_000,
+                2_000
             )
             .build()
 
@@ -85,7 +92,6 @@ object MusicPlayerManager {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                Log.d(TAG, "onIsPlayingChanged: $playing")
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -93,10 +99,8 @@ object MusicPlayerManager {
                 when (playbackState) {
                     Player.STATE_READY -> {
                         durationMs = player.duration.coerceAtLeast(0L)
-                        Log.d(TAG, "STATE_READY, duration = $durationMs")
                     }
                     Player.STATE_ENDED -> {
-                        Log.d(TAG, "STATE_ENDED")
                         if (repeatModeState == 2) {
                             player.seekTo(0L)
                             player.play()
@@ -104,17 +108,12 @@ object MusicPlayerManager {
                             onTrackEnded?.invoke()
                         }
                     }
-                    Player.STATE_BUFFERING -> Log.d(TAG, "STATE_BUFFERING")
-                    Player.STATE_IDLE -> Log.d(TAG, "STATE_IDLE")
+                    else -> {}
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.e(
-                    TAG,
-                    "onPlayerError: code=${error.errorCode}, name=${error.errorCodeName}, msg=${error.message}",
-                    error
-                )
+                Log.e(TAG, "onPlayerError: ${error.errorCodeName}: ${error.message}", error)
                 isBuffering = false
                 isPlaying = false
                 onPlaybackError?.invoke("${error.errorCodeName}: ${error.message ?: "unknown"}")
@@ -150,7 +149,6 @@ object MusicPlayerManager {
         val player = getOrCreatePlayer(appContext)
         initialize(appContext)
 
-        Log.d(TAG, "playUrl: ${url.take(100)}...")
         currentPositionMs = 0L
         durationMs = 0L
 
@@ -159,7 +157,6 @@ object MusicPlayerManager {
             player.prepare()
             player.play()
         } catch (e: Exception) {
-            Log.e(TAG, "playUrl failed", e)
             onPlaybackError?.invoke("prepare: ${e.message}")
         }
     }
