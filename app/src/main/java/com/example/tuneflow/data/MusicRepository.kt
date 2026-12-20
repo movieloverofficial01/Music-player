@@ -54,13 +54,6 @@ class MusicRepository(
         return playlistMemCache[browseId]
     }
 
-    suspend fun getCachedPlaylistTracks(browseId: String): List<TrackItem>? =
-        withContext(Dispatchers.IO) {
-            if (browseId.isBlank()) return@withContext null
-            playlistMemCache[browseId]?.let { return@withContext it }
-            loadTracksFromCache(browseId)?.also { playlistMemCache[browseId] = it }
-        }
-
     private fun loadTracksFromCache(browseId: String): List<TrackItem>? {
         return runCatching {
             val f = cacheFile(browseId)
@@ -102,12 +95,12 @@ class MusicRepository(
         }
     }
 
-    // ============ Link parser ============
+    // ============ (#3) Link parser — URL থেকে playlist ID বের করে ============
     fun extractPlaylistIdFromUrl(url: String): String? {
         val trimmed = url.trim()
         if (trimmed.isBlank()) return null
 
-        // Bare playlist ID (e.g. PLxxxx / OLAK5uy_xxxx / RDxxxx)
+        // Bare playlist ID (PLxxxx / OLAK5uy_xxxx / RDxxxx)
         if (!trimmed.contains("/") && !trimmed.contains("?") && !trimmed.contains(":")) {
             if (trimmed.length in 8..80 && trimmed.matches(Regex("^[A-Za-z0-9_-]+$"))) {
                 return trimmed
@@ -129,7 +122,7 @@ class MusicRepository(
         return null
     }
 
-    // ============ Add playlist from link ============
+    // ============ (#3) Link থেকে playlist fetch + add করে ============
     suspend fun addPlaylistFromId(browseId: String, cookie: String): AccountPlaylistItem? =
         withContext(Dispatchers.IO) {
             if (browseId.isBlank()) return@withContext null
@@ -173,6 +166,7 @@ class MusicRepository(
             )
         }
 
+    // ============ (#3) playlist এর title + thumbnail বের করে ============
     private fun extractPlaylistHeader(json: JSONObject): Pair<String, String>? {
         fun findHeader(node: Any?): JSONObject? {
             if (node == null) return null
@@ -209,7 +203,7 @@ class MusicRepository(
         return if (title.isNotBlank()) Pair(title, thumb) else null
     }
 
-    // ============ Existing search / stream methods ============
+    // ============ Search + Stream (আগের মতোই) ============
     suspend fun getTracks(mood: String, searchQuery: String): List<TrackItem> {
         val trimmed = searchQuery.trim()
         val moodHint = if (mood == "All") "Energize" else mood
@@ -299,6 +293,7 @@ class MusicRepository(
         } catch (e: Exception) { null }
     }
 
+    // ============ (#3) browse — link এর playlist JSON আনে ============
     private fun postBrowse(cookie: String, browseId: String): JSONObject? {
         return try {
             val cleanBrowseId = if (browseId.startsWith("PL") || browseId.startsWith("OLAK5uy_")) {
