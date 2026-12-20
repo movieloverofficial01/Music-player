@@ -315,44 +315,48 @@ fun HomeScreen() {
         }
     }
 
-    fun playNextTrack() {
-        if (tracks.isEmpty()) return
-        val currentIndex = tracks.indexOfFirst { it.id == currentTrack?.id }
-        val nextTrack = if (MusicPlayerManager.shuffleEnabled && tracks.size > 1) {
-            tracks.filter { it.id != currentTrack?.id }.random()
-        } else if (currentIndex in 0 until tracks.lastIndex) {
-            tracks[currentIndex + 1]
+    var playNextAction: (() -> Unit)? = null
+
+fun playTrack(track: TrackItem) {
+    playJob?.cancel()
+    currentTrack = track
+    isLiked = false
+    isDisliked = false
+    statusMessage = null
+    isResolvingAudio = true
+
+    playJob = scope.launch {
+        val streamUrl = repository.getStreamUri(track.id)
+        if (!streamUrl.isNullOrBlank()) {
+            skipGuardTrackId = null
+            MusicPlayerManager.playUrl(context, streamUrl)
         } else {
-            tracks.first()
-        }
-        playTrack(nextTrack)
-    }
-
-    fun playTrack(track: TrackItem) {
-        playJob?.cancel()
-        currentTrack = track
-        isLiked = false
-        isDisliked = false
-        statusMessage = null
-        isResolvingAudio = true
-
-        playJob = scope.launch {
-            val streamUrl = repository.getStreamUri(track.id)
-            if (!streamUrl.isNullOrBlank()) {
-                skipGuardTrackId = null
-                MusicPlayerManager.playUrl(context, streamUrl)
-            } else {
-                statusMessage = "এই গানটি পাওয়া যায়নি, পরের গান চালানো হচ্ছে..."
-                isResolvingAudio = false
-                if (tracks.size > 1 && skipGuardTrackId != track.id) {
-                    skipGuardTrackId = track.id
-                    delay(300)
-                    playNextTrack()
-                }
-            }
+            statusMessage = "এই গানটি পাওয়া যায়নি, পরের গান চালানো হচ্ছে..."
             isResolvingAudio = false
+            if (tracks.size > 1 && skipGuardTrackId != track.id) {
+                skipGuardTrackId = track.id
+                delay(300)
+                playNextAction?.invoke()
+            }
         }
+        isResolvingAudio = false
     }
+}
+
+fun playNextTrack() {
+    if (tracks.isEmpty()) return
+    val currentIndex = tracks.indexOfFirst { it.id == currentTrack?.id }
+    val nextTrack = if (MusicPlayerManager.shuffleEnabled && tracks.size > 1) {
+        tracks.filter { it.id != currentTrack?.id }.random()
+    } else if (currentIndex in 0 until tracks.lastIndex) {
+        tracks[currentIndex + 1]
+    } else {
+        tracks.first()
+    }
+    playTrack(nextTrack)
+}
+
+playNextAction = { playNextTrack() }
 
     fun openPlaylistDetail(
         playlist: AccountPlaylistItem,
